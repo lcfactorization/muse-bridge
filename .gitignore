@@ -1,0 +1,8 @@
+config.json
+input/
+output/
+temp/
+*.pyc
+__pycache__/
+.venv/
+*.log

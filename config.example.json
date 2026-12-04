@@ -1,0 +1,18 @@
+{
+  "API_BASE_URL": "http://127.0.0.1:18610",
+  "API_KEY": "<从 D://muse2api//.env 读取，勿提交>",
+  "OUTPUT_DIR": "D:/MuseBridge/output",
+  "ALLOWED_INPUT_ROOTS": [
+    "D:/MuseBridge/input",
+    "D:/MuseBridge/temp"
+  ],
+  "BRIDGE_TOKEN": "<自动生成，勿提交>",
+  "BRIDGE_HOST": "127.0.0.1",
+  "BRIDGE_PORT": 18611,
+  "REQUEST_TIMEOUT_SEC": 180,
+  "POLL_INTERVAL_SEC": 3,
+  "MAX_POLL_SEC": 600,
+  "MAX_FILE_BYTES": 41943040,
+  "MAX_TOTAL_BYTES": 104857600,
+  "MAX_FILES": 10
+}
