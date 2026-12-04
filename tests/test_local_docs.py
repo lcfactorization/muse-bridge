@@ -12,6 +12,7 @@ MD / HTML / DOCX / PDF，而不是把纯文本改个后缀。
 
 from __future__ import annotations
 
+import base64
 import json
 import socket
 import sys
@@ -36,6 +37,9 @@ REPLY = (
     "| 项目 | 值 |\n|---|---|\n| 格式 | 本地生成 |\n\n"
     "- 第一条\n- 第二条\n"
 )
+PNG = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFAAH/q842iQAAAABJRU5ErkJggg=="
+)
 
 
 class FakeMuse(BaseHTTPRequestHandler):
@@ -55,12 +59,25 @@ class FakeMuse(BaseHTTPRequestHandler):
             self._send({"ok": True})
         elif self.path.startswith("/v1/models"):
             self._send({"data": [{"id": "muse-spark"}]})
+        elif self.path.startswith("/media/"):
+            self.send_response(200)
+            self.send_header("Content-Type", "image/png")
+            self.send_header("Content-Length", str(len(PNG)))
+            self.end_headers()
+            self.wfile.write(PNG)
         else:
             self._send({"error": "not found"}, 404)
 
     def do_POST(self) -> None:
         size = int(self.headers.get("Content-Length", 0))
-        body = json.loads(self.rfile.read(size) or b"{}")
+        raw = self.rfile.read(size) or b"{}"
+        if "/v1/images/" in self.path:
+            # multipart 上传不是 JSON，只需要确认请求到达并返回一张真 PNG。
+            SEEN.append({"image_request": self.path})
+            port = self.server.server_address[1]
+            self._send({"data": [{"url": f"http://127.0.0.1:{port}/media/test.png"}]})
+            return
+        body = json.loads(raw)
         SEEN.append(body)
         self._send({
             "id": "chatcmpl-test",
@@ -132,7 +149,7 @@ def main() -> None:
                 {"role": "user", "content":
                  f"参考本地文件 {source} 的内容，把结果保存到 {target}。"},
             ],
-            "stream": True,
+            "stream": False,
         }
         with httpx.Client(timeout=60) as client:
             response = client.post(proxy_url, headers=headers, json=payload)
@@ -181,7 +198,44 @@ def main() -> None:
     before_md = files_under(md_dir)
     ask("总结一下这件事的要点")
     ask("怎么写一份报告？给我一些建议")
+    ask(f"只输出口令本身，不要解释：{source}")
     assert files_under(md_dir) == before_md, "问句被误判为写文件"
+
+    # SVG 与常见文本格式：真实读取 + 自动改写为真正的 .svg
+    svg = WORK / "vector.svg"
+    svg.write_text('<svg xmlns="http://www.w3.org/2000/svg"><text>MARK_SVG_OK</text></svg>',
+                   encoding="utf-8")
+    assert "MARK_SVG_OK" in m.muse_read_file(str(svg))
+    before_work = files_under(WORK)
+    ask(f"把 {svg} 改成蓝色标题")
+    new_svg = [p for p in files_under(WORK) - before_work if p.suffix == ".svg"]
+    assert new_svg and "代理生成标题" in new_svg[0].read_text(encoding="utf-8"), "SVG 未真实改写"
+    assert any("MARK_SVG_OK" in json.dumps(s, ensure_ascii=False) for s in SEEN), "SVG 正文未注入上游"
+
+    # 图片：本地参考图走 images/edits；无参考图走 generations；都是真 PNG
+    png = WORK / "source.png"
+    png.write_bytes(PNG)
+    before_work = files_under(WORK)
+    d = ask(f"把 {png} 改成红色")
+    new_png = [p for p in files_under(WORK) - before_work if p.suffix == ".png"]
+    assert new_png and new_png[0].read_bytes()[:8] == PNG[:8], "图片编辑未落盘为真 PNG"
+    assert "图片" in d["choices"][0]["message"]["content"]
+
+    img_dir = ROOT / "output" / "images"
+    img_dir.mkdir(parents=True, exist_ok=True)
+    before_img = files_under(img_dir)
+    ask("生成一张科技主题海报")
+    assert any(p.suffix == ".png" for p in files_under(img_dir) - before_img), "文生图未落盘"
+
+    # 流式兼容：客户端请求 stream=true 时必须收到 SSE，而不是 JSON
+    with httpx.Client(timeout=60) as client:
+        r = client.post(proxy_url, headers=headers, json={
+            "model": "muse-spark",
+            "messages": [{"role": "user", "content": "帮我写一段流式测试说明"}],
+            "stream": True,
+        })
+    assert r.status_code == 200 and "text/event-stream" in r.headers.get("content-type", "")
+    assert "data: " in r.text and "[DONE]" in r.text, r.text[:200]
 
     # 注入必须来自本地真实文件，而不是只传路径字符串
     assert any("来自 HTML 的真实正文" in json.dumps(seen, ensure_ascii=False) for seen in SEEN)

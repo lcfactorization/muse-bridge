@@ -101,11 +101,17 @@ SUBDIRS = {
 }
 
 HTML_EXT = {".html", ".htm"}
-TEXT_EXT = {".md", ".txt", ".markdown", ".csv"}
+# 常见纯文本/标记/代码格式：本机按原始文本读取与写入，不经过远端 workspace。
+TEXT_EXT = {
+    ".md", ".txt", ".markdown", ".csv", ".svg",
+    ".json", ".yaml", ".yml", ".xml", ".toml", ".ini", ".log",
+    ".py", ".js", ".ts", ".css",
+}
 DOC_EXT = {".pdf", ".docx"}
 IMAGE_EXT = {".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp"}
 ALL_EXT = TEXT_EXT | HTML_EXT | DOC_EXT | IMAGE_EXT
 # 本地真实可写格式：由 _write_document 按扩展名做真正的格式生成。
+# 图片不在此表：图片走 /v1/images/edits|generations，不能拿文本覆盖 .png。
 WRITABLE_EXT = TEXT_EXT | HTML_EXT | {".docx", ".pdf"}
 
 MIME_BY_EXT = {
@@ -114,6 +120,8 @@ MIME_BY_EXT = {
     ".pdf": "application/pdf",
     ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
     ".html": "text/html", ".htm": "text/html", ".csv": "text/csv",
+    ".svg": "image/svg+xml", ".json": "application/json", ".xml": "application/xml",
+    ".yaml": "text/yaml", ".yml": "text/yaml", ".txt": "text/plain",
 }
 
 mcp = FastMCP(
@@ -1160,12 +1168,15 @@ def muse_convert_file(path: str, output_path: str, overwrite: bool = False) -> s
 
 FILE_PATH_RE = re.compile(
     r'([A-Za-z]:[\\/][^\s"\'<>|\r\n]{1,240}?\.(?:pdf|docx?|md|txt|markdown|'
-    r'html?|csv|jpg|jpeg|png|webp|gif|bmp))',
+    r'html?|csv|svg|json|ya?ml|xml|toml|ini|log|py|js|ts|css|'
+    r'jpg|jpeg|png|webp|gif|bmp))',
     re.I,
 )
+# 显式保存路径允许常见文本/代码与文档；图片由图片接口单独处理，不走文本落盘。
 SAVE_RE = re.compile(
     r'(?:保存到|另存为|另存到|写入|输出到|保存至|生成到|写成)\s*[:：]?\s*'
-    r'([A-Za-z]:[\\/][^\s"\'<>|\r\n]{1,240}?\.(?:md|txt|markdown|html?|docx|pdf|csv))',
+    r'([A-Za-z]:[\\/][^\s"\'<>|\r\n]{1,240}?\.(?:md|txt|markdown|html?|'
+    r'docx|pdf|csv|svg|json|ya?ml|xml|toml|ini|log|py|js|ts|css))',
     re.I,
 )
 
@@ -1174,8 +1185,9 @@ SAVE_RE = re.compile(
 # 不需要用户说“请调用 xxx”或“保存到 xxx”。路径与格式由脚本里的规则决定。
 WRITE_INTENT_RE = re.compile(
     r"(?:帮我|请|麻烦|帮忙)?\s*(?:"
-    r"写|撰写|起草|生成|创建|新建|编制|制作|输出|产出|整理成|扩写成|缩写成|改写成|改成|"
+    r"写|撰写|起草|生成|创建|新建|编制|制作|整理成|扩写成|缩写成|改写成|改成|"
     r"调整为|优化成|改写|重写|修改|编辑|修订|润色|精简|压缩成|翻译成|转成|转换为|导出为|"
+    r"输出为|输出成|输出到|输出一份|输出文档|输出报告|输出文件|"
     r"总结成|写成|做一份|来一份|出一份|拟一份|起草一份|生成一个|写一份|写个"
     r")|\b(?:write|draft|generate|create|produce|edit|modify|rewrite|revise|"
     r"save|export|convert|compose|compile)\b",
@@ -1183,11 +1195,17 @@ WRITE_INTENT_RE = re.compile(
 )
 NO_WRITE_RE = re.compile(
     r"(?:怎么写|如何写|怎么写好|怎么改|如何改|写作建议|是什么意思|解释一下|"
-    r"讲讲|讲解|什么是|为什么|能不能|是否可以|举例说明|举个例子|教程)",
+    r"讲讲|讲解|什么是|为什么|能不能|是否可以|举例说明|举个例子|教程|"
+    r"只输出|仅输出|逐行输出|只回答|仅回答|只列出|仅列出|不要写文件|不要保存)",
     re.I,
 )
 FORMAT_HINT_RE = re.compile(
     r"\bpdf\b|\.pdf|word|\bdocx?\b|\.docx?|html?|网页|markdown|\.md\b",
+    re.I,
+)
+IMAGE_INTENT_RE = re.compile(
+    r"图片|图像|插图|配图|海报|图标|照片|画图|画一张|生成.*图|做.*图|"
+    r"\bimage\b|\bpicture\b|\bphoto\b|\bposter\b|\bdraw\b",
     re.I,
 )
 
@@ -1210,6 +1228,34 @@ def _msg_text(messages: list[Any]) -> str:
     return "\n".join(parts)
 
 
+def _last_user_text(messages: list[Any]) -> str:
+    """只取**最后一条用户消息**的文本。
+
+    落盘意图必须只看当前这一轮：Agent 客户端（ZCode 等）每轮都会把完整
+    历史一起发过来，若在全部历史上判断，历史上任何一句话都会污染结果。
+    实测踩过的坑：历史里有一句「为什么仍然不能把…放本地」，命中了
+    NO_WRITE_RE 的 `为什么`，于是之后每轮都被判成「不想落盘」。
+    """
+    for m in reversed(messages or []):
+        if not isinstance(m, dict):
+            continue
+        if str(m.get("role", "")).lower() not in ("user", ""):
+            continue
+        c = m.get("content")
+        if isinstance(c, str) and c.strip():
+            return c
+        if isinstance(c, list):
+            parts = [str(it.get("text") or "") for it in c
+                     if isinstance(it, dict)
+                     and it.get("type") in (None, "text", "input_text")]
+            text = "\n".join(p for p in parts if p)
+            if text.strip():
+                return text
+        if isinstance(m.get("input"), str) and m["input"].strip():
+            return m["input"]
+    return ""
+
+
 def _has_write_intent(text: str) -> bool:
     """判断用户是否真的要落盘，而不是在问‘怎么写’这类问题。"""
     if not text:
@@ -1217,6 +1263,35 @@ def _has_write_intent(text: str) -> bool:
     if NO_WRITE_RE.search(text):
         return False
     return bool(WRITE_INTENT_RE.search(text))
+
+
+def _topic_slug(text: str, limit: int = 40) -> str:
+    """从用户这句话里提炼一个可用作文件名的主体词。
+
+    优先《书名》《标题》里的内容，其次去掉指令性套话后的主干。
+    Windows 文件名非法字符统一替换，避免落盘时才失败。
+    """
+    t = text or ""
+    m = re.search(r"《([^》]{1,30})》", t)
+    if m:
+        # 书名后面的文体词一并带上："《X》…简介" -> "X简介"，
+        # 单用书名会和原书重名，落盘后分不清是书还是文档。
+        tail = t[m.end():m.end() + 12]
+        kind = re.search(r"(简介|介绍|简述|概述|说明|总结|书评|读后感|分析|报告)", tail)
+        core = m.group(1) + (kind.group(1) if kind else "")
+    else:
+        core = re.sub(
+            r"请|帮我|麻烦|写一段|写一篇|写个|写一份|撰写|生成|一段|一篇|"
+            r"简介|介绍|简述|概述|说明|总结|内容|文字|正文|文档|文件|"
+            r"\d+\s*字左右|\d+\s*字|左右|"
+            r"写入|保存到|另存为|输出到|存成|存为|导出为|"
+            r"用|这些|这份|该|把|将|的|并|然后|md|markdown|"
+            r"[，。、：:；;！!？?（）()【】\[\]\"'“”‘’]",
+            " ", t, flags=re.I)
+        core = " ".join(core.split())
+    core = re.sub(r'[\\/:*?"<>|]', "", core).strip(" .-_")
+    core = " ".join(core.split())[:limit].strip()
+    return core or ""
 
 
 def _auto_target(text: str) -> tuple[Path, bool]:
@@ -1230,11 +1305,15 @@ def _auto_target(text: str) -> tuple[Path, bool]:
 
     if source:
         ext = source.suffix.lower()
-        if ext not in WRITABLE_EXT:
+        # 图片走 /v1/images/edits 真生成，不写文本；保留后缀供图片分支使用。
+        if ext not in WRITABLE_EXT and ext not in IMAGE_EXT:
             ext = ".md"
         base = source.parent if any(source.is_relative_to(r) for r in WRITE_ROOTS) else OUTPUT_DIR
         target = base / f"{source.stem}_muse_{_now()}{ext}"
         return target, False
+
+    if IMAGE_INTENT_RE.search(text or ""):
+        return OUTPUT_DIR / "images" / f"muse_auto_{_now()}.png", False
 
     hint = FORMAT_HINT_RE.search(text or "")
     token = hint.group(0).lower() if hint else AUTO_DEFAULT_FORMAT
@@ -1249,7 +1328,12 @@ def _auto_target(text: str) -> tuple[Path, bool]:
     else:
         ext = "." + AUTO_DEFAULT_FORMAT if AUTO_DEFAULT_FORMAT in {"md", "txt", "html", "docx", "pdf", "csv"} else ".md"
         subdir = "markdown" if ext in {".md", ".txt", ".csv"} else "documents"
-    return OUTPUT_DIR / subdir / f"muse_auto_{_now()}{ext}", False
+    # 用户要求「用这些文字的内容简述命名」时，用主题词而不是时间戳，
+    # 否则输出目录会堆满 muse_auto_2026xxxx.md，根本认不出哪份是哪份。
+    stem = _topic_slug(text) if re.search(r"命名|文件名|标题命名|name", text or "", re.I) else ""
+    if not stem:
+        stem = f"muse_auto_{_now()}"
+    return OUTPUT_DIR / subdir / f"{stem}{ext}", False
 
 
 def _apply_auto_skill(body: dict[str, Any], all_text: str) -> tuple[dict[str, Any], Path | None, bool]:
@@ -1260,6 +1344,9 @@ def _apply_auto_skill(body: dict[str, Any], all_text: str) -> tuple[dict[str, An
     if SAVE_RE.search(all_text):
         return body, None, False
     target, overwrite = _auto_target(all_text)
+    # 图片由 /v1/images/* 直接生成，不走文本补全，无需注入写作指令。
+    if target.suffix.lower() in IMAGE_EXT:
+        return body, target, overwrite
     directive = (
         "\n\n【MuseBridge 自动落盘技能已触发】\n"
         f"用户要求生成/修改文档，但没有指定保存位置。桥接器已在本机选定目标：{target}。\n"
@@ -1444,15 +1531,61 @@ def _save_reply(
         if not body:
             raise RuntimeError("模型回复为空，无法写入文件")
         return str(_write_document(body, target, title=target.stem))
-    if source_paths and text.strip():
-        ext = source_paths[0].suffix.lower()
-        if ext in HTML_EXT:
-            ext = ".html"
-        elif ext not in {".md", ".txt", ".markdown", ".csv", ".docx", ".pdf"}:
-            ext = ".md"
-        subdir = "markdown" if ext in {".md", ".txt", ".markdown", ".csv"} else "documents"
-        return str(_save_text(text, subdir, None, f"muse_proxy_{_now()}", ext))
+    # 引用了文件 ≠ 要写文件。没有明确保存路径、也没有自动落盘意图时，
+    # 绝不擅自把回答存盘，否则每次问答都会在 output 里堆垃圾文件。
     return None
+
+
+def _resolve_image_target(target: Path, overwrite: bool) -> Path:
+    """图片目标也要过写白名单；默认不覆盖，覆盖前留备份。"""
+    if target.suffix.lower() not in IMAGE_EXT:
+        raise ValueError(f"图片目标扩展名不支持：{target.name}")
+    if not any(target.is_relative_to(root) for root in WRITE_ROOTS):
+        raise ValueError(f"写入路径不在 ALLOWED_WRITE_ROOTS 白名单内：{target}")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if target.exists():
+        if not overwrite:
+            stem, ext = os.path.splitext(target.name)
+            for i in range(1, 10000):
+                candidate = target.with_name(f"{stem}_{i}{ext}")
+                if not candidate.exists():
+                    return candidate
+            raise RuntimeError("无法生成不重复的图片文件名")
+        backup = target.with_name(f"{target.stem}_bak_{_now()}{target.suffix}")
+        if backup.exists():
+            backup = _unique_path("other", backup.name)
+        shutil.copy2(target, backup)
+    return target
+
+
+async def _auto_image(target: Path, prompt: str, source_paths: list[Path], overwrite: bool) -> str:
+    """图片意图：本地参考图走 /v1/images/edits，文生图走 /v1/images/generations。"""
+    dest = _resolve_image_target(target, overwrite)
+    endpoint = "v1/images/edits"
+    files: list[tuple[str, tuple[str, bytes, str]]] = []
+    for p in source_paths:
+        if p.suffix.lower() in IMAGE_EXT:
+            mime = MIME_BY_EXT.get(p.suffix.lower()) or mimetypes.guess_type(p.name)[0] or "image/png"
+            files.append(("image", (p.name, p.read_bytes(), mime)))
+    if not files:
+        endpoint = "v1/images/generations"
+    form: dict[str, Any] = {"prompt": prompt.strip(), "response_format": "url"}
+    with _client() as c:
+        r = c.post(urljoin(API_BASE, endpoint), data=form, files=files or None)
+    _raise_for_status(r)
+    downloaded = _download_from_payload(r.json(), "images", None, dest.stem, 0)
+    # 用上游返回文件的真实后缀，避免 webp 字节被命名成 .png。
+    final = dest.with_suffix(downloaded.suffix.lower() or ".png")
+    if final.exists():
+        stem, ext = os.path.splitext(final.name)
+        for i in range(1, 10000):
+            candidate = final.with_name(f"{stem}_{i}{ext}")
+            if not candidate.exists():
+                final = candidate
+                break
+    if downloaded.resolve() != final.resolve():
+        shutil.copy2(downloaded, final)
+    return str(final)
 
 
 async def handle_proxy(request: Any, api_path: str) -> Any:
@@ -1481,13 +1614,32 @@ async def _handle_proxy_inner(request: Any, api_path: str) -> Any:
     if isinstance(messages, str):
         messages = [{"role": "user", "content": messages}]
     all_text = _msg_text(messages)
+    # 落盘意图只看本轮最后一条用户消息：历史里的字眼不能左右当前判断。
+    turn_text = _last_user_text(messages if isinstance(messages, list) else [])
     injected, notes = _inject_file_content(messages if isinstance(messages, list) else [], all_text)
     if "messages" in body:
         body["messages"] = injected
     else:
         body["input"] = injected
     # 自动落盘技能：写/改/生成意图 -> 自动补路径与提示词，用户无需专门写调用指令。
-    body, auto_target, auto_overwrite = _apply_auto_skill(body, all_text)
+    body, auto_target, auto_overwrite = _apply_auto_skill(body, turn_text)
+
+    # 图片意图直接调用 Muse2API 图片接口，绝不能把模型文字写进 .png/.jpg。
+    if AUTO_WRITE_SKILL and auto_target is not None and auto_target.suffix.lower() in IMAGE_EXT:
+        image_sources = [p for p in _scan_input_paths(turn_text) if p.suffix.lower() in IMAGE_EXT]
+        try:
+            saved = await _auto_image(auto_target, turn_text, image_sources, auto_overwrite)
+            data = {"id": "muse-image", "model": "muse-spark",
+                    "choices": [{"index": 0, "message": {
+                        "role": "assistant",
+                        "content": f"已用 muse.spark 生成/编辑图片并保存到本机：{saved}",
+                    }, "finish_reason": "stop"}]}
+            if bool(body.get("stream")):
+                return _as_sse(data, api_path, "")
+            return JSONResponse(data)
+        except Exception as exc:  # noqa: BLE001
+            return JSONResponse({"error": {"message": f"图片生成失败：{exc}",
+                                           "type": "server_error", "code": 500}}, status_code=500)
 
     # 客户端要流式就保持流式：ZCode 等 Agent 依赖 SSE 增量渲染与超时判定，
     # 强行改成非流式会让它们一直等到全文才收到内容，长文极易被判定超时并重试。
@@ -1496,8 +1648,18 @@ async def _handle_proxy_inner(request: Any, api_path: str) -> Any:
     try:
         data = await _proxy_to_muse(body, api_path)
     except Exception as exc:  # noqa: BLE001
+        msg = str(exc)
+        # 上游只会笼统报「页面加载超时」，但实际最常见的原因是 muse.ai 会话失效：
+        # 页面被重定向到登录页，于是永远等不到聊天输入框。这里给出可执行的下一步，
+        # 否则用户会以为是自己网络或桥的问题，反复重试。
+        if "页面加载超时" in msg or "未出现聊天输入框" in msg:
+            msg = (msg + "\n\n【排查建议】这通常是 muse.ai 登录会话已失效："
+                   "浏览器被重定向到登录页，因此等不到聊天输入框。"
+                   "请打开 http://127.0.0.1:18610/admin 用浏览器扩展重新导入 cookie 后重试。"
+                   "（MuseBridge 与网络正常；本地文件读写工具 muse_write_file / "
+                   "muse_save_output 不受此问题影响。）")
         return JSONResponse(
-            {"error": {"message": str(exc), "type": "server_error", "code": 502}},
+            {"error": {"message": msg, "type": "server_error", "code": 502}},
             status_code=502,
         )
 
@@ -1508,7 +1670,7 @@ async def _handle_proxy_inner(request: Any, api_path: str) -> Any:
     has_tool_calls = bool(message.get("tool_calls")) if isinstance(message, dict) else False
     try:
         saved = None if has_tool_calls else _save_reply(
-            reply, all_text, _scan_input_paths(all_text), auto_target, auto_overwrite
+            reply, turn_text, _scan_input_paths(turn_text), auto_target, auto_overwrite
         )
         save_error = None
     except Exception as exc:  # noqa: BLE001

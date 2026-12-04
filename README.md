@@ -192,7 +192,7 @@ netstat -ano | findstr ":18610"
 - 如果什么都没显示，需要先启动 Muse2API。找到它的安装目录（就是含 `start.ps1` 和 `app.py` 的那个文件夹），例如变量记为 `$M`：
 
 ```powershell
-$M = "你的 Muse2API 安装路径"   # 例如 "D:\muse2api" 或 "E:\apps\muse2api"
+$M = "你的 Muse2API 安装路径"   # 例如 "<Muse2API 目录>" 或 "<任意目录>\muse2api"
 powershell -ExecutionPolicy Bypass -File "$M\start.ps1"
 ```
 
@@ -640,7 +640,7 @@ Bridge 会自动把“生成文档”的提示词和保存路径打包进请求�
 ### 场景 H：读 HTML、改 HTML
 
 ```
-@D:\MuseBridge\input\other\网页.html
+@<Bridge 目录>\input\other\网页.html
 把它改成一页正式说明。
 ```
 
@@ -649,7 +649,7 @@ Bridge 会先在本机用 BeautifulSoup 抽出 HTML 正文，再交给 Muse 改�
 ### 场景 I：本机格式转换（不花额度）
 
 ```
-请调用 muse_convert_file，把 D:\...\网页.html 转成 D:\...\网页.pdf
+请调用 muse_convert_file，把 <路径>\网页.html 转成 <路径>\网页.pdf
 ```
 
 支持 MD/TXT/HTML/DOCX/PDF 之间的读取与再生成；不需要模型参与。
@@ -657,7 +657,7 @@ Bridge 会先在本机用 BeautifulSoup 抽出 HTML 正文，再交给 Muse 改�
 ### 场景 J：直接编辑到指定路径（可覆盖，自动备份）
 
 ```
-请调用 muse_write_file，把这段正文写到 D:\MuseBridge\output\documents\说明.docx，overwrite=true
+请调用 muse_write_file，把这段正文写到 <Bridge 目录>\output\documents\说明.docx，overwrite=true
 ```
 
 目标必须在 `ALLOWED_WRITE_ROOTS` 内；`overwrite=true` 时会先把旧文件复制成 `*_bak_时间戳`，再写新文件。不传 `overwrite` 则永远另存新文件。
@@ -678,7 +678,7 @@ Bridge 会先在本机用 BeautifulSoup 抽出 HTML 正文，再交给 Muse 改�
 | `muse_edit_image` | 编辑本地图片 | 消耗额度 |
 | `muse_generate_video` | 生成视频（可带参考图） | 消耗额度 |
 
-> 用 Muse 当主模型（OpenAI 兼容）时：把客户端的 base URL 指向 `http://127.0.0.1:18611/v1`，Key 填 `config.json` 的 `API_KEY`。**你什么都不用额外写**：只要话里是“写/生成/修改/编辑/润色/改写/转成”这类意图，代理就自动触发落盘技能，自己选路径和格式，回复尾部告诉你文件在哪。只有当你明确写了“保存到 D:\...\某文件.docx”时，才按你给的路径走。问“怎么写”“什么是”这类问题不会触发写盘。不想自动落盘可把 `config.json` 的 `AUTO_WRITE_SKILL` 设为 `false`。
+> 用 Muse 当主模型（OpenAI 兼容）时：把客户端的 base URL 指向 `http://127.0.0.1:18611/v1`，Key 填 `config.json` 的 `API_KEY`。**你什么都不用额外写**：只要话里是“写/生成/修改/编辑/润色/改写/转成”这类意图，代理就自动触发落盘技能，自己选路径和格式，回复尾部告诉你文件在哪。只有当你明确写了“保存到 <路径>\某文件.docx”时，才按你给的路径走。问“怎么写”“什么是”“只输出口令”这类问题不会触发写盘。支持 MD/TXT/CSV/HTML/SVG/JSON/YAML/XML/TOML/INI/LOG/PY/JS/TS/CSS/DOCX/PDF 的真实读写；图片走 `/v1/images/edits|generations`，落盘的是真 PNG/JPG。不想自动落盘可把 `config.json` 的 `AUTO_WRITE_SKILL` 设为 `false`。
 
 ---
 
@@ -695,7 +695,7 @@ Bridge 会先在本机用 BeautifulSoup 抽出 HTML 正文，再交给 Muse 改�
 └─ temp\             也可以放
 ```
 
-**放其他位置会报错**：这是安全设计，防止 AI 乱读你电脑上的文件。要放宽，改 `config.json` 的 `ALLOWED_INPUT_ROOTS` 后重启 Bridge。本机当前配置额外放开了 `D:\`、桌面与下载目录，方便直接编辑既有文件；不需要时把它从配置里删掉即可。
+**放其他位置会报错**：这是安全设计，防止 AI 乱读你电脑上的文件。要放宽，改 `config.json` 的 `ALLOWED_INPUT_ROOTS` 后重启 Bridge。示例配置还可额外放开某个盘符根目录、桌面与下载目录，方便直接编辑既有文件；不需要时把它从配置里删掉即可。
 
 ### 输出在这里
 

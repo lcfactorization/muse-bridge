@@ -2,6 +2,19 @@
 
 All notable changes to this project are documented here.
 
+## [1.2.2] - 2026-12-04
+
+### Added
+
+- 常见格式全覆盖：读取/写入新增 `.svg/.json/.yaml/.yml/.xml/.toml/.ini/.log/.py/.js/.ts/.css`；图片意图自动走 `/v1/images/edits`（有本地参考图）或 `/v1/images/generations`（无参考图），结果以真实图片字节落盘，不再把文字写进 `.png/.jpg`。
+- WorkBuddy AI 也注册了 `muse-spark`（`~/.workbuddy-ai/models.json`），与 WorkBuddy、ZCode 一起指向 `http://127.0.0.1:18611/v1`。
+
+### Fixed
+
+- 自动落盘误触发：“只输出口令/只回答/逐行输出”等问答式指令不再触发写盘；裸“输出”不再算写作意图。
+- 引用了本地文件但用户只是提问时，不再擅自把回复存进 `output`（此前会堆垃圾文件）。
+- 流式请求保持 SSE 返回，不再强制改 JSON；新增回归覆盖。
+
 ## [1.2.1] - 2026-12-04
 
 ### Fixed

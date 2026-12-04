@@ -235,7 +235,7 @@ _validate_input(IMAGE_EXT) → 读字节 → base64 → data URL
 | `path` | `str` | 是 | 白名单内的真实绝对路径 |
 | `max_chars` | `int` | 否 | 最多返回字符数，默认 120000，超出会标注截断 |
 
-支持 `.md/.txt/.markdown/.csv/.html/.htm/.docx/.pdf`。HTML 由 BeautifulSoup 去脚本/样式后抽正文；PDF 需文本层。返回形如 `[本地读取 HTML 正文（BeautifulSoup，已去除脚本/样式）] D:\...\a.html\n...`。
+支持 `.md/.txt/.markdown/.csv/.html/.htm/.docx/.pdf`。HTML 由 BeautifulSoup 去脚本/样式后抽正文；PDF 需文本层。返回形如 `[本地读取 HTML 正文（BeautifulSoup，已去除脚本/样式）] <路径>\a.html\n...`。
 
 ---
 
