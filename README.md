@@ -1,6 +1,6 @@
 # MuseBridge — 小白也能用的本地 Muse 桥
 
-> **一句话**：装上它以后，你在 WorkBuddy 或 ZCode 里用 `@` 指一个本地文件，AI 就能真的读到这个文件的**内容**，处理完的结果会自动存回你电脑的固定文件夹。
+> **一句话**：装上它以后，你在 WorkBuddy / WorkBuddy AI / ZCode 里用 `@` 指一个本地文件，AI 就能真的读到这个文件的**内容**；muse.spark 负责写内容，**MD / HTML / DOCX / PDF 全在你本机生成并落盘**，不用再去 muse.ai 的 workspace 下载。
 >
 > 它是**Windows 11 本地小工具**，安装在任意盘符都可以，不需要云服务器、不需要数据库、不需要 Node.js，也不会改动你已有的 Muse2API。
 
@@ -18,6 +18,7 @@ English summary: a minimal local MCP bridge on Windows 11. It reads real local f
 - [5. 第三步：放置项目并填写配置](#5-第三步放置项目并填写配置)
 - [6. 第四步：一键安装（install.ps1）](#6-第四步一键安装installps1)
 - [7. 第五步：一键启动（start-muse.ps1）](#7-第五步一键启动start-museps1)
+- [7.1 网页控制面板：双击即用、可随时重开与退出](#71-网页控制面板双击即用可随时重开与退出)
 - [8. 第六步：让 WorkBuddy 认识它](#8-第六步让-workbuddy-认识它)
 - [9. 第七步：第一次实测（照着做）](#9-第七步第一次实测照着做)
 - [10. 日常怎么用（各种场景复制即可）](#10-日常怎么用各种场景复制即可)
@@ -84,6 +85,7 @@ MuseBridge 把结果保存到【你的电脑】的 output 文件夹，并告诉 
 | ④ | **Muse2API 的 API Key** | 在 Muse2API 安装目录的 `.env` 文件里，第 4 节教你取 |
 | ⑤ | **WorkBuddy 或 ZCode** | 至少一个。本指南主用 WorkBuddy 演示 |
 | ⑥ | **PowerShell** | Windows 自带，不用装 |
+| ⑦ | **文档生成依赖** | `pypdf / beautifulsoup4 / python-docx / reportlab / markdown`，第 6 步 `install.ps1` 会自动检查并安装 |
 
 ### 怎么打开 PowerShell
 
@@ -248,7 +250,7 @@ MUSE2API_KEY=muse_xxxxxxxxxxxxxxxx
 E:\tools\MuseBridge\
 ```
 
-或 `C:\Users\你的用户名\MuseBridge\`。**不要求 D 盘**。里面应该有：
+或 `%USERPROFILE%\MuseBridge\`。**不要求 D 盘**。里面应该有：
 
 ```
 <Bridge 目录>\
@@ -346,8 +348,8 @@ powershell -ExecutionPolicy Bypass -File "$B\install.ps1"
 系统 Python：C:\Python314\python.exe
 创建虚拟环境（继承系统已装依赖）...
 依赖校验通过。
-已备份：C:\Users\你的用户名\.workbuddy\mcp.json.bak-20261204-101053
-已注册 muse-bridge → C:\Users\你的用户名\.workbuddy\mcp.json
+已备份：%USERPROFILE%\.workbuddy\mcp.json.bak-20261204-101053
+已注册 muse-bridge → %USERPROFILE%\.workbuddy\mcp.json
 ...
 ========== 安装完成 ==========
 ```
@@ -417,6 +419,30 @@ http://127.0.0.1:18611/health
 
 ---
 
+## 7.1 网页控制面板：双击即用、可随时重开与退出
+
+**最简单的用法：双击 `start.bat`。** 它会自动完成安装检查、启动一个常驻的本地面板后台，并打开控制页面：
+
+```
+http://127.0.0.1:18612/
+```
+
+脚本**没有任何命令行参数**，路径、端口、等待时间都写在脚本/配置里。第一次运行如果缺依赖，会先自动跑 `install.ps1`。
+
+页面上的按钮：启动全部 / 重启服务 / 停止服务 / 刷新状态 / 打开输出目录 / 退出面板（保留服务）/ 关闭全部并退出。状态灯和日志每 2～5 秒自动刷新。
+
+关键点：
+
+- 面板后台是独立常驻进程（`pythonw.exe`，无黑窗口）。**关掉浏览器页面不会影响 Muse2API 与 MuseBridge**。
+- 以后要重新操控，双击 `open-panel.bat`（或直接收藏 `http://127.0.0.1:18612/`），状态、按钮、退出功能都还在。
+- “退出面板（保留服务）”只关后台控制进程；两个服务继续跑。“关闭全部并退出”会先停两个服务再退出面板。
+- 面板只在 `127.0.0.1` 监听，不对外网开放。
+- 状态与日志走 **SSE 事件推送**：页面订阅一次，后端只在状态变化或日志文件真变时推送；端口检测直接用 Windows API，日志监听用目录变更事件。**不启动 netstat、不定时轮询、不会弹 cmd 窗口**；`taskkill` 也已设为静默。
+
+> 老方式 `start-muse.ps1` 仍然可用；`start.bat` 只是把它做成了“双击一次、之后用网页管”的形式。
+
+---
+
 ## 8. 第六步：让 WorkBuddy 认识它
 
 第 6 步的 `install.ps1` **已经自动帮你配置好了**。所以大多数情况下你不用手动改任何东西。
@@ -425,11 +451,14 @@ http://127.0.0.1:18611/health
 
 ### 8.1 找到配置文件
 
-WorkBuddy 的 MCP 配置在：
+WorkBuddy / WorkBuddy AI 的 MCP 配置分别在：
 
 ```
-C:\Users\你的用户名\.workbuddy\mcp.json
+%USERPROFILE%\.workbuddy\mcp.json
+%USERPROFILE%\.workbuddy-ai\mcp.json
 ```
+
+`install.ps1` 会把两项都注册（文件不存在则跳过），ZCode 走单独的 `.zcode\cli\config.json`。
 
 不知道"你的用户名"是什么？在 PowerShell 里执行：
 
@@ -598,17 +627,58 @@ resolution 用 480p，输出到 output\videos。
 
 这个案例已实测成功：生成 20.04 秒、960×960、带音效的 MP4，音频经转录确认确实是普通话《小星星》歌词。视频耗时约 3 分钟，请耐心等。
 
-### 七个工具速查
+### 场景 G：让 muse.spark 直接写成本地文档（最常用）
+
+不用写“请调用工具”，也不用写“保存到哪里”——直接说你要什么：
+
+```
+帮我写一份《2026 年度复盘》，带标题和小结表格。
+```
+
+Bridge 会自动把“生成文档”的提示词和保存路径打包进请求：模型只返回正文，**文件由 Bridge 在本机真实生成**。默认存到 `output\markdown\muse_auto_时间戳.md`；你提到 PDF / Word / HTML 就自动换成 `.pdf` / `.docx` / `.html` 并存到 `output\documents\`。不需要从 muse.ai workspace 下载。
+
+### 场景 H：读 HTML、改 HTML
+
+```
+@D:\MuseBridge\input\other\网页.html
+把它改成一页正式说明。
+```
+
+Bridge 会先在本机用 BeautifulSoup 抽出 HTML 正文，再交给 Muse 改写，最后在本机写回真正的 `.html`（新文件带 `_muse_时间戳` 后缀，原文件不动）。除非你说“覆盖原文件”，否则不会改原件。
+
+### 场景 I：本机格式转换（不花额度）
+
+```
+请调用 muse_convert_file，把 D:\...\网页.html 转成 D:\...\网页.pdf
+```
+
+支持 MD/TXT/HTML/DOCX/PDF 之间的读取与再生成；不需要模型参与。
+
+### 场景 J：直接编辑到指定路径（可覆盖，自动备份）
+
+```
+请调用 muse_write_file，把这段正文写到 D:\MuseBridge\output\documents\说明.docx，overwrite=true
+```
+
+目标必须在 `ALLOWED_WRITE_ROOTS` 内；`overwrite=true` 时会先把旧文件复制成 `*_bak_时间戳`，再写新文件。不传 `overwrite` 则永远另存新文件。
+
+### 工具速查
 
 | 工具名 | 干什么 | 花钱吗 |
 |---|---|---|
 | `muse_status` | 检查服务是否正常 | 免费 |
-| `muse_save_output` | 把文字存到 output | 免费 |
-| `muse_chat_files` | 问 PDF/DOCX/MD/TXT，或处理图片 | 消耗额度 |
-| `muse_rewrite_md` | 改写 MD/TXT，另存新文件 | 消耗额度 |
+| `muse_save_output` | 把文字存成 MD/TXT/HTML/DOCX/PDF | 免费 |
+| `muse_read_file` | 本机真实读取 MD/TXT/CSV/HTML/DOCX/PDF | 免费 |
+| `muse_write_file` | 按路径写本地文件（可覆盖，自动备份） | 免费 |
+| `muse_convert_file` | 本机格式转换 | 免费 |
+| `muse_generate_document` | **muse.spark 写正文 + 本机生成文件** | 消耗额度 |
+| `muse_chat_files` | 问 PDF/DOCX/HTML/MD/TXT，或处理图片 | 消耗额度 |
+| `muse_rewrite_md` | 改写 MD/TXT/CSV/HTML，另存新文件 | 消耗额度 |
 | `muse_generate_image` | 文生图 | 消耗额度 |
 | `muse_edit_image` | 编辑本地图片 | 消耗额度 |
 | `muse_generate_video` | 生成视频（可带参考图） | 消耗额度 |
+
+> 用 Muse 当主模型（OpenAI 兼容）时：把客户端的 base URL 指向 `http://127.0.0.1:18611/v1`，Key 填 `config.json` 的 `API_KEY`。**你什么都不用额外写**：只要话里是“写/生成/修改/编辑/润色/改写/转成”这类意图，代理就自动触发落盘技能，自己选路径和格式，回复尾部告诉你文件在哪。只有当你明确写了“保存到 D:\...\某文件.docx”时，才按你给的路径走。问“怎么写”“什么是”这类问题不会触发写盘。不想自动落盘可把 `config.json` 的 `AUTO_WRITE_SKILL` 设为 `false`。
 
 ---
 
@@ -625,7 +695,7 @@ resolution 用 480p，输出到 output\videos。
 └─ temp\             也可以放
 ```
 
-**放其他位置会报错**：这是安全设计，防止 AI 乱读你电脑上的文件。要放宽，改 `config.json` 的 `ALLOWED_INPUT_ROOTS` 后重启 Bridge。
+**放其他位置会报错**：这是安全设计，防止 AI 乱读你电脑上的文件。要放宽，改 `config.json` 的 `ALLOWED_INPUT_ROOTS` 后重启 Bridge。本机当前配置额外放开了 `D:\`、桌面与下载目录，方便直接编辑既有文件；不需要时把它从配置里删掉即可。
 
 ### 输出在这里
 
@@ -633,13 +703,15 @@ resolution 用 480p，输出到 output\videos。
 <Bridge 目录>\output\
 ├─ images\       生成/编辑的图片
 ├─ videos\       生成的视频
-├─ documents\    预留
-└─ markdown\     文档问答与改写结果
+├─ documents\    本机生成的 HTML/DOCX/PDF
+└─ markdown\     文档问答与改写结果（MD/TXT）
 ```
 
-工具返回的路径就是**真实绝对路径**，直接复制去用即可。同名文件会自动加 `_1`、`_2`，**永远不会覆盖**。
+工具返回的路径就是**真实绝对路径**，直接复制去用即可。同名文件会自动加 `_1`、`_2`，**不会覆盖**；只有显式传 `overwrite=true` 才会覆盖，且会先留 `*_bak_时间戳` 备份。
 
 > 想改输出位置？在 `config.json` 里设置 `OUTPUT_DIR` 为任意路径（任意盘符），重启 Bridge 即可。
+>
+> 想让工具写到 Bridge 目录之外的既有文件？把那个目录加进 `ALLOWED_WRITE_ROOTS`（读写白名单可以分开配置），重启 Bridge。
 
 ---
 
@@ -715,7 +787,7 @@ curl http://127.0.0.1:18610/healthz
 如果你也用 ZCode 4.0.0，`install.ps1` 同样会帮你注册。配置在：
 
 ```
-C:\Users\你的用户名\.zcode\cli\config.json
+%USERPROFILE%\.zcode\cli\config.json
 ```
 
 对应条目：
@@ -735,6 +807,12 @@ C:\Users\你的用户名\.zcode\cli\config.json
 
 ZCode 里工具名会是 `mcp__muse-bridge__<工具名>`，正常现象。
 
+**把 muse.spark 切到桥接代理**：ZCode 4.x 的模型供应商配置在
+`%USERPROFILE%\.zcode\v2\provider_config.json`，WorkBuddy 在
+`%USERPROFILE%\.workbuddy\models.json`。把 `muse-spark` 那一项的 `url` / `baseUrl`
+从 `http://127.0.0.1:18610/v1` 改成 `http://127.0.0.1:18611/v1`，Key 不变，重启客户端。
+否则模型还是直连 Muse2API，文件感知代理不会生效，生成物仍要回 muse.ai workspace 取。
+
 **两个客户端共用同一个 Bridge 进程**，不复制代码、不开两套。
 
 ---
@@ -744,11 +822,12 @@ ZCode 里工具名会是 `mcp__muse-bridge__<工具名>`，正常现象。
 ### 15.1 架构
 
 ```
-一个入口 start-muse.ps1（自动探测路径，同时管控两个进程）
-   ├─ Muse2API   :18610   上游项目的账号池 / Chromium / 生成队列（不改动）
-   └─ MuseBridge :18611  单文件 MCP 服务 + 本机文件读写 + 令牌鉴权
-          ↑ MCP Streamable HTTP
-   WorkBuddy / ZCode
+双击 start.bat（零参数）
+   └─ bridge_ctl.py :18612  常驻面板后台 + HTML 控制页
+        ├─ Muse2API   :18610   上游项目的账号池 / Chromium / 生成队列（不改动）
+        └─ MuseBridge :18611  单文件 MCP 服务 + 本机文件读写 + 自动落盘 + 令牌鉴权
+               ↑ MCP Streamable HTTP
+        WorkBuddy / ZCode
 ```
 
 代码结构：`muse_bridge.py` 内分配置层、文件层、协议适配层、工具层、传输层。所有路径相对脚本自身推导，项目放任意盘符均可。
@@ -759,14 +838,15 @@ ZCode 里工具名会是 `mcp__muse-bridge__<工具名>`，正常现象。
 
 ### 15.3 能力边界（重要，避免误会）
 
-- PDF/DOCX/MD/TXT：本机抽真实文本 → chat 接口；扫描件无文本层会明确报错。
+- MD/TXT/CSV/HTML/DOCX/PDF：本机抽真实文本 → chat 接口；扫描件无文本层会明确报错。
+- 生成物：MD/TXT 直接写文本；HTML 用 BeautifulSoup + Markdown 转换；DOCX 用 python-docx；PDF 用 reportlab + 微软雅黑中文字体。**全部在本机生成，不访问 muse.ai workspace**。
 - 图片：走 `/v1/images/edits` **真实 multipart 上传**，返回的是**生成结果图**，不是"看图回答的文字"。工具返回值会如实说明，不虚构"已看懂附件"。
-- 绝不把 Windows 路径字符串发给远端服务器；先本机读取真实内容再上传。
+- 绝不把 Windows 路径字符串发给远端服务器；先本机读取真实内容再上传。模型代理强制 `stream=false`，拿到完整回复后才按"保存到 <路径>"意图落盘。
 - 更多上游限制见 [第 2 节](#2-muse2api-上游项目与使用中发现的问题)。
 
 ### 15.4 安全
 
-只监听 `127.0.0.1`；令牌鉴权；路径白名单 + 符号链接真实目标判断 + 防穿越；扩展名与大小限制；不覆盖、不删除；不执行任意 Shell 命令。
+只监听 `127.0.0.1`；令牌鉴权；读/写两套路径白名单 + 符号链接真实目标判断 + 防穿越；扩展名与大小限制；默认不覆盖，显式覆盖会先备份；不删除用户文件；不执行任意 Shell 命令。
 
 ### 15.5 当前限制
 
@@ -774,7 +854,7 @@ ZCode 里工具名会是 `mcp__muse-bridge__<工具名>`，正常现象。
 
 ### 15.6 验收记录
 
-从零安装、双端注册、MCP 握手、401 鉴权、路径穿越拒绝、同名不覆盖、PDF 文本层识别（`ZCODE-PDF-42`）、DOCX 正文回答、图片真实上传且原图 hash 不变、20 秒视频（20.04s / 960×960 / H.264+AAC / 10.6MB，音频转录确认普通话歌词）——均已实际执行通过。
+从零安装、双端注册、MCP 握手、401 鉴权、路径穿越拒绝、同名不覆盖、PDF 文本层识别（`ZCODE-PDF-42`）、DOCX 正文回答、图片真实上传且原图 hash 不变、20 秒视频（20.04s / 960×960 / H.264+AAC / 10.6MB，音频转录确认普通话歌词）——均已实际执行通过。新增本地文档链路由 `tests/test_local_docs.py` 覆盖：代理/MCP 工具均在本机生成可打开的 MD/HTML/DOCX/PDF，PDF 中文文本可由 PyMuPDF 抽出，HTML 正文可被真实读回。
 
 ---
 
@@ -787,7 +867,10 @@ ZCode 里工具名会是 `mcp__muse-bridge__<工具名>`，正常现象。
 | [API_REFERENCE.md](API_REFERENCE.md) | 7 个工具的完整参数与返回值 |
 | [TROUBLESHOOTING.md](TROUBLESHOOTING.md) | 详细故障排查 |
 | [CHANGELOG.md](CHANGELOG.md) | 版本记录 |
-| [config.example.json](config.example.json) | 配置模板 |
+| [config.example.json](config.example.json) | 配置模板（含读写白名单与 PDF 字体设置） |
+| [bridge_ctl.py](bridge_ctl.py) / [control.html](control.html) | 常驻控制面板后台与网页界面 |
+| [start.bat](start.bat) / [open-panel.bat](open-panel.bat) | 零参数一键启动 / 重新打开面板 |
+| [tests/test_local_docs.py](tests/test_local_docs.py) | 回归测试：模拟 Muse 上游，验证自动落盘、MD/HTML/DOCX/PDF 本机生成与 HTML 读取 |
 
 ---
 

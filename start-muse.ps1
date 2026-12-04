@@ -118,18 +118,37 @@ if (Test-Port 18610) {
 }
 
 # 2. Bridge：已在运行则复用，否则启动
+$BridgeLogs = Join-Path $Root "logs"
+if (-not (Test-Path -LiteralPath $BridgeLogs)) {
+    New-Item -ItemType Directory -Path $BridgeLogs -Force | Out-Null
+}
+
+function Start-Bridge {
+    # 带日志启动：崩溃后可从 logs\bridge.err.log 直接看到堆栈，
+    # 不再出现「进程静默消失、客户端只剩 ECONNREFUSED」这种无从排查的状态。
+    $outLog = Join-Path $BridgeLogs "bridge.out.log"
+    $errLog = Join-Path $BridgeLogs "bridge.err.log"
+    Start-Process -FilePath $Py -ArgumentList @("`"$BridgeScript`"") `
+        -WorkingDirectory $Root -WindowStyle Hidden `
+        -RedirectStandardOutput $outLog -RedirectStandardError $errLog
+    for ($i = 0; $i -lt 20; $i++) {
+        Start-Sleep -Seconds 1
+        if (Test-Port 18611) { return $true }
+    }
+    return $false
+}
+
 if (Test-Port 18611) {
     Write-Host "MuseBridge 已在 18611 运行，复用现有进程。" -ForegroundColor Green
 } else {
     Write-Host "启动 MuseBridge（18611）..." -ForegroundColor Yellow
-    Start-Process -FilePath $Py -ArgumentList @("`"$BridgeScript`"") `
-        -WorkingDirectory $Root -WindowStyle Normal
-    for ($i = 0; $i -lt 20; $i++) {
-        Start-Sleep -Seconds 1
-        if (Test-Port 18611) { break }
-    }
-    if (-not (Test-Port 18611)) {
-        throw "MuseBridge 未能在 18611 启动，请检查日志。"
+    if (-not (Start-Bridge)) {
+        $errLog = Join-Path $BridgeLogs "bridge.err.log"
+        if (Test-Path -LiteralPath $errLog) {
+            Write-Host "---- bridge.err.log 末尾 ----" -ForegroundColor DarkYellow
+            Get-Content -LiteralPath $errLog -Tail 20 | ForEach-Object { Write-Host $_ -ForegroundColor DarkGray }
+        }
+        throw "MuseBridge 未能在 18611 启动，请检查 $errLog"
     }
 }
 

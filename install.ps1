@@ -23,14 +23,15 @@ if (-not (Test-Path -LiteralPath $Py -PathType Leaf)) {
 }
 
 # 3. 依赖：先校验；缺失时才尝试联网安装（网络失败时给出明确指引，不静默通过）
-& $Py -c "import mcp, httpx, pypdf" 2>$null
+# bs4/docx/reportlab/markdown 用于本机真实读取 HTML 与生成 HTML/DOCX/PDF。
+& $Py -c "import mcp, httpx, pypdf, bs4, docx, reportlab, markdown" 2>$null
 if ($LASTEXITCODE -ne 0) {
-    Write-Host "系统缺少依赖，尝试 pip 安装 mcp / httpx / pypdf ..." -ForegroundColor Yellow
-    & $Py -m pip install "mcp>=1.9" "httpx>=0.27" "pypdf>=5.0" --quiet
+    Write-Host "系统缺少依赖，尝试 pip 安装 mcp / httpx / pypdf / bs4 / docx / reportlab / markdown ..." -ForegroundColor Yellow
+    & $Py -m pip install "mcp>=1.9" "httpx>=0.27" "pypdf>=5.0" "beautifulsoup4>=4.12" "python-docx>=1.1" "reportlab>=4.0" "markdown>=3.5" --quiet
 }
-& $Py -c "import mcp, httpx, pypdf" 2>$null
+& $Py -c "import mcp, httpx, pypdf, bs4, docx, reportlab, markdown" 2>$null
 if ($LASTEXITCODE -ne 0) {
-    throw "依赖校验失败：需要 mcp / httpx / pypdf。请在网络可用时运行：$Py -m pip install mcp httpx pypdf"
+    throw "依赖校验失败：需要 mcp / httpx / pypdf / beautifulsoup4 / python-docx / reportlab / markdown。请在网络可用时运行：$Py -m pip install mcp httpx pypdf beautifulsoup4 python-docx reportlab markdown"
 }
 Write-Host "依赖校验通过。" -ForegroundColor Green
 
@@ -49,6 +50,19 @@ $CfgData = Get-Content -LiteralPath $Cfg -Raw -Encoding UTF8 | ConvertFrom-Json
 $Token = $CfgData.BRIDGE_TOKEN
 
 # 6. MCP 配置合并函数
+
+# PowerShell 5.1 的 Set-Content -Encoding UTF8 会写入 BOM，而 ZCode / WorkBuddy
+# 用 JSON.parse 读取配置：BOM 会导致「Unexpected token」并让整份配置失效（含其他已注册服务）。
+# 因此统一走 .NET 写入「无 BOM」UTF-8。
+function Write-JsonNoBom {
+    param(
+        [string]$Path,
+        [object]$Object
+    )
+    $text = $Object | ConvertTo-Json -Depth 30
+    [System.IO.File]::WriteAllText($Path, $text, (New-Object System.Text.UTF8Encoding($false)))
+}
+
 function Merge-McpConfig {
     param(
         [string]$Path,
@@ -74,15 +88,18 @@ function Merge-McpConfig {
     }
     if ($TimeoutKey) { $entry[$TimeoutKey] = $TimeoutValue }
     $json.mcpServers | Add-Member -NotePropertyName "muse-bridge" -NotePropertyValue ([pscustomobject]$entry) -Force
-    $json | ConvertTo-Json -Depth 30 | Set-Content -LiteralPath $Path -Encoding UTF8
+    # 必须写成「无 BOM」的 UTF-8：ZCode/WorkBuddy 用 JSON.parse 读取，BOM 会让整个配置解析失败。
+    Write-JsonNoBom -Path $Path -Object $json
     Write-Host "已注册 muse-bridge → $Path" -ForegroundColor Green
 }
 
 $WorkBuddyMcp = Join-Path $env:USERPROFILE ".workbuddy\mcp.json"
 $ZCodeCli = Join-Path $env:USERPROFILE ".zcode\cli\config.json"
 
-# WorkBuddy 使用标准 mcpServers 结构
+# WorkBuddy 与 WorkBuddy AI 都使用标准 mcpServers 结构
 Merge-McpConfig -Path $WorkBuddyMcp -ServerType "streamableHttp" -TimeoutKey "timeout" -TimeoutValue 60000
+$WorkBuddyAiMcp = Join-Path $env:USERPROFILE ".workbuddy-ai\mcp.json"
+Merge-McpConfig -Path $WorkBuddyAiMcp -ServerType "streamableHttp" -TimeoutKey "timeout" -TimeoutValue 60000
 
 # ZCode cli/config.json 使用 mcp.servers 结构，单独处理
 if (Test-Path -LiteralPath $ZCodeCli -PathType Leaf) {
@@ -104,7 +121,7 @@ if (Test-Path -LiteralPath $ZCodeCli -PathType Leaf) {
         headers = [ordered]@{ "X-Bridge-Token" = $Token }
     }
     $zj.mcp.servers | Add-Member -NotePropertyName "muse-bridge" -NotePropertyValue ([pscustomobject]$entry) -Force
-    $zj | ConvertTo-Json -Depth 30 | Set-Content -LiteralPath $ZCodeCli -Encoding UTF8
+    Write-JsonNoBom -Path $ZCodeCli -Object $zj
     Write-Host "已注册 muse-bridge → $ZCodeCli" -ForegroundColor Green
 } else {
     Write-Host "跳过（文件不存在）：$ZCodeCli" -ForegroundColor DarkGray

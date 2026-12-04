@@ -1,10 +1,12 @@
 {
   "_说明": "复制本文件为 config.json 后填写。路径可用任意盘符；留空的目录会自动使用 Bridge 脚本所在目录下的同名文件夹。",
+  "_写入说明": "ALLOWED_WRITE_ROOTS 留空时 = ALLOWED_INPUT_ROOTS + OUTPUT_DIR。要在本机原地编辑文件，把文件所在目录加入 ALLOWED_WRITE_ROOTS。",
   "API_BASE_URL": "http://127.0.0.1:18610",
   "MUSE2API_HOME": "",
   "API_KEY": "<从你的 Muse2API 安装目录\\.env 读取，勿提交>",
   "OUTPUT_DIR": "",
   "ALLOWED_INPUT_ROOTS": [],
+  "ALLOWED_WRITE_ROOTS": [],
   "BRIDGE_TOKEN": "<自动生成，勿提交>",
   "BRIDGE_HOST": "127.0.0.1",
   "BRIDGE_PORT": 18611,
@@ -13,5 +15,10 @@
   "MAX_POLL_SEC": 600,
   "MAX_FILE_BYTES": 41943040,
   "MAX_TOTAL_BYTES": 104857600,
-  "MAX_FILES": 10
+  "MAX_FILES": 10,
+  "AUTO_WRITE_SKILL": true,
+  "_自动落盘说明": "默认开启：用户表达写/改/生成意图时自动补保存路径，无需说‘请调用工具’或‘保存到’。AUTO_DEFAULT_FORMAT 是没提到格式时的默认后缀。",
+  "AUTO_DEFAULT_FORMAT": "md",
+  "PDF_FONT_PATH": "C:/Windows/Fonts/msyh.ttc",
+  "PDF_FONT_BOLD_PATH": "C:/Windows/Fonts/msyhbd.ttc"
 }

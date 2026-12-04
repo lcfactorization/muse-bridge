@@ -90,6 +90,8 @@ ValueError: 路径不在 ALLOWED_INPUT_ROOTS 白名单内
 
 把文件复制到 `<Bridge 目录>\input\` 下再 `@` 引用。也可以修改 `config.json` 的 `ALLOWED_INPUT_ROOTS` 增加目录（改后重启 Bridge）。
 
+写入时若报 `写入路径不在 ALLOWED_WRITE_ROOTS 白名单内`，说明读白名单与写白名单是分开的：把目标目录加进 `config.json` 的 `ALLOWED_WRITE_ROOTS` 后重启 Bridge。显式 `overwrite=true` 会先留 `*_bak_时间戳` 备份。
+
 注意：`<Bridge 目录>\..\某个其它目录\app.py` 这类穿越路径会被 `resolve()` 解析后拒绝，属预期行为。
 
 ### 6. PDF 报"没有可抽取的文本层"

@@ -33,24 +33,25 @@ ZCode / WorkBuddy ──MCP──> MuseBridge ──HTTP──> Muse2API ──>
 
 ## 3. 代码结构（单文件内的分层）
 
-`muse_bridge.py` 约 640 行，逻辑上分五层：
+`muse_bridge.py` 逻辑上分六层（含文件感知模型代理）：
 
 ```
 ┌───────────────────────────────────────────────┐
 │ 5. 传输层                                     │
 │    FastMCP(streamable-http/stdio) + TokenGuard│
 ├───────────────────────────────────────────────┤
-│ 4. 工具层（7 个 @mcp.tool）                   │
-│    status/chat_files/rewrite_md/generate_*   │
+│ 4. 工具层（11 个 @mcp.tool）                  │
+│    status/chat_files/read/write/convert/...   │
 ├───────────────────────────────────────────────┤
-│ 3. 协议适配层                                 │
+│ 3. 协议适配层 + 文件感知模型代理               │
 │    _chat / _image_result / _wait_task /       │
-│    _download_from_payload / _download         │
+│    _download / handle_proxy（注入+落盘）      │
 ├───────────────────────────────────────────────┤
 │ 2. 文件层                                     │
 │    _validate_input/_validate_many（安全）     │
-│    _extract_text（PDF/DOCX/MD/TXT）           │
-│    _safe_name/_unique_path（不覆盖）          │
+│    _extract_text（PDF/DOCX/HTML/MD/TXT/CSV）  │
+│    _write_document（MD/HTML/DOCX/PDF）        │
+│    _target_path（写白名单+备份）               │
 ├───────────────────────────────────────────────┤
 │ 1. 配置层                                     │
 │    config.json → 常量（白名单/限制/超时）     │
@@ -66,10 +67,12 @@ ZCode / WorkBuddy ──MCP──> MuseBridge ──HTTP──> Muse2API ──>
 - `_validate_input(raw, allowed_ext)`：路径安全的核心。`resolve(strict=True)` 要求文件真实存在并解析符号链接；再用 `is_relative_to()` 判断是否落在任一白名单根目录内；然后校验扩展名与单文件大小。
 - `_validate_many()`：叠加"最多 10 个文件"与"总计 100 MiB"限制。
 - `_extract_text()`：
-  - MD/TXT/Markdown → 直接 `read_text(utf-8, errors=replace)`；
-  - DOCX → 用标准库 `zipfile` + `xml.etree` 解析 `word/document.xml`，**不依赖 python-docx**；
+  - MD/TXT/Markdown/CSV → 直接 `read_text(utf-8, errors=replace)`；
+  - HTML/HTM → BeautifulSoup 去 `script/style/svg` 后抽正文；
+  - DOCX → 用标准库 `zipfile` + `xml.etree` 解析 `word/document.xml`（生成时才用 python-docx）；
   - PDF → 用 `pypdf` 抽文本层；无文本层或缺少库时明确报错。
-- `_unique_path()`：同名文件自动加 `_1`、`_2` 序号，**永不覆盖**。
+- `_write_document()`：按目标扩展名在本机生成真正的文件；Markdown 行内标记会转成 DOCX run，PDF 走 reportlab + 微软雅黑，HTML 自动生成完整骨架。
+- `_unique_path()`：同名文件自动加 `_1`、`_2` 序号，默认**永不覆盖**；`_target_path(overwrite=True)` 才会先复制 `*_bak_时间戳` 再写。
 
 ### 3.3 协议适配层
 
@@ -83,11 +86,12 @@ ZCode / WorkBuddy ──MCP──> MuseBridge ──HTTP──> Muse2API ──>
 
 ### 3.4 工具层
 
-7 个工具的设计原则：**每个工具只暴露 Agent 需要的语义，绝不把路径字符串当作"已处理文件"**。工具返回值都是可读文本，含真实绝对路径和所用处理方式。详见 [API_REFERENCE.md](API_REFERENCE.md)。
+11 个工具的设计原则：**每个工具只暴露 Agent 需要的语义，绝不把路径字符串当作"已处理文件"**。工具返回值都是可读文本，含真实绝对路径和所用处理方式。详见 [API_REFERENCE.md](API_REFERENCE.md)。
 
 ### 3.5 传输层
 
 - 默认 Streamable HTTP：`mcp.streamable_http_app()` 挂载在 `/mcp`，监听 `127.0.0.1:18611`。
+- 同一端口还提供 OpenAI 兼容的 `/v1/chat/completions` 与 `/v1/responses`：把 ZCode/WorkBuddy 的模型 base URL 指到这里即可用 muse.spark 当主模型；代理先把消息里的本地文件真实读进来，转发前强制 `stream=false`，拿到完整回复后按"保存到 <路径>"意图在本机落盘。端点必须是 `async def`，同步 lambda 返回 coroutine 会被 Starlette 当成普通返回值而不 await（曾导致 500）。
 - `TokenGuard` 是一个极简 ASGI 中间件：检查 `Authorization: Bearer <token>` 或 `X-Bridge-Token`；`/health` 免鉴权用于探活。
 - `--stdio` 参数切换到 stdio 传输，供只支持 stdio 的客户端使用。
 
@@ -119,11 +123,11 @@ WorkBuddy 用 `mcpServers` + `streamableHttp`；ZCode CLI 用 `mcp.servers` + `t
 
 ### 4.5 依赖极简
 
-运行依赖：`mcp`、`httpx`、`pypdf`（PDF 文本抽取）、`starlette`/`uvicorn`（随 mcp 而来）。DOCX 解析用标准库，避免引入 python-docx。install.ps1 用 `--system-site-packages` 继承系统已装依赖，规避离线/代理环境下 pip 反复下载失败的问题。
+运行依赖：`mcp`、`httpx`、`starlette`/`uvicorn`（随 mcp 而来）、`pypdf`（PDF 抽取）、`beautifulsoup4`（HTML）、`python-docx` + `reportlab`（本机生成 DOCX/PDF）、`markdown`（MD→HTML）。DOCX **读取**仍用标准库 zipfile+XML，不依赖 python-docx；生成才用。install.ps1 用 `--system-site-packages` 继承系统已装依赖，规避离线/代理环境下 pip 反复下载失败的问题。
 
-### 4.6 不覆盖、不删除
+### 4.6 默认不覆盖、不删除
 
-这是文件安全的核心约束：原文件只读，输出同名自动改名，工具集里没有删除能力。
+原文件默认只读，输出同名自动改名；只有显式 `overwrite=true` 才覆盖，且会先复制 `*_bak_时间戳`。工具集里没有删除能力。
 
 ---
 
@@ -132,6 +136,7 @@ WorkBuddy 用 `mcpServers` + `streamableHttp`；ZCode CLI 用 `mcp.servers` + `t
 | 威胁 | 防护 |
 |---|---|
 | 任意本地文件读取 | `ALLOWED_INPUT_ROOTS` 白名单 + `resolve()` 后判断 |
+| 任意本地文件写入 | `ALLOWED_WRITE_ROOTS` 独立白名单；默认不覆盖、覆盖前备份 |
 | 符号链接逃逸 | 按解析后的真实目标判断 |
 | 路径穿越（`..`） | `resolve()` + `is_relative_to()` |
 | 超大文件 | 单 40 MiB / 总 100 MiB / 最多 10 个 |

@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MuseBridge 控制面板</title>
+<style>
+  :root{color-scheme:dark;--bg:#0f1420;--panel:#171e2e;--line:#2a354c;--text:#e7edf7;--muted:#9aa8bf;--ok:#39d08a;--bad:#ff6b6b;--warn:#ffc857;--accent:#5aa9ff}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);font:14px/1.6 "Microsoft YaHei",system-ui,sans-serif;padding:24px}
+  .wrap{max-width:960px;margin:0 auto}
+  h1{font-size:22px;margin:0 0 4px}
+  .sub{color:var(--muted);margin-bottom:20px}
+  .cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px;margin-bottom:18px}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px}
+  .card .name{color:var(--muted);font-size:12px}
+  .card .val{font-size:17px;font-weight:600;margin-top:4px;display:flex;align-items:center;gap:8px}
+  .dot{width:10px;height:10px;border-radius:50%;background:var(--bad);box-shadow:0 0 0 4px rgba(255,107,107,.12)}
+  .dot.on{background:var(--ok);box-shadow:0 0 0 4px rgba(57,208,138,.12)}
+  .dot.warn{background:var(--warn)}
+  .bar{display:flex;flex-wrap:wrap;gap:10px;margin-bottom:14px}
+  button{background:#22304a;color:var(--text);border:1px solid var(--line);border-radius:9px;padding:9px 15px;cursor:pointer;font-size:14px}
+  button:hover{border-color:var(--accent)}
+  button.primary{background:var(--accent);color:#07101e;border-color:var(--accent);font-weight:700}
+  button.danger{background:#3a1f28;border-color:#6b3040}
+  button:disabled{opacity:.45;cursor:not-allowed}
+  .msg{background:var(--panel);border:1px solid var(--line);border-left:3px solid var(--accent);border-radius:8px;padding:10px 14px;margin-bottom:14px;min-height:44px;white-space:pre-wrap}
+  .grid{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+  @media(max-width:720px){.grid{grid-template-columns:1fr}}
+  .box{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px}
+  .box h2{font-size:14px;margin:0 0 8px;color:var(--muted)}
+  pre{margin:0;max-height:260px;overflow:auto;white-space:pre-wrap;word-break:break-all;font:12px/1.5 Consolas,monospace;color:#c4d2e6}
+  code{color:var(--accent)}
+  .foot{color:var(--muted);font-size:12px;margin-top:16px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>MuseBridge 控制面板</h1>
+  <div class="sub">本地常驻服务 · 关闭此页面不影响后台；重新打开 <code>打开面板.bat</code> 即可继续操控 · <span id="event-state">事件通道：连接中…</span></div>
+
+  <div class="cards">
+    <div class="card"><div class="name">Muse2API · <span id="muse-port">18610</span></div><div class="val"><span id="muse-dot" class="dot"></span><span id="muse-text">检测中…</span></div></div>
+    <div class="card"><div class="name">MuseBridge · <span id="bridge-port">18611</span></div><div class="val"><span id="bridge-dot" class="dot"></span><span id="bridge-text">检测中…</span></div></div>
+    <div class="card"><div class="name">面板后台 · <span id="panel-port">18612</span></div><div class="val"><span id="panel-dot" class="dot on"></span><span id="panel-text">运行中</span></div></div>
+    <div class="card"><div class="name">自动落盘技能</div><div class="val"><span id="skill-dot" class="dot warn"></span><span id="skill-text">检测中…</span></div></div>
+  </div>
+
+  <div class="bar">
+    <button id="btn-start" class="primary">启动全部</button>
+    <button id="btn-restart">重启服务</button>
+    <button id="btn-stop" class="danger">停止服务</button>
+    <button id="btn-refresh">刷新状态</button>
+    <button id="btn-output">打开输出目录</button>
+    <button id="btn-quit">退出面板（保留服务）</button>
+    <button id="btn-shutdown" class="danger">关闭全部并退出</button>
+  </div>
+
+  <div class="msg" id="msg">就绪。</div>
+
+  <div class="grid">
+    <div class="box">
+      <h2>MuseBridge 日志 <button id="log-refresh" style="padding:2px 8px;font-size:12px">刷新</button></h2>
+      <pre id="log-bridge">（加载中…）</pre>
+    </div>
+    <div class="box">
+      <h2>Muse2API 日志</h2>
+      <pre id="log-muse">（加载中…）</pre>
+    </div>
+  </div>
+
+  <div class="foot" id="meta"></div>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+let busy = false;
+
+function say(s){ $('msg').textContent = s; }
+
+function paint(s){
+  $('muse-port').textContent = s.muse2api.port;
+  $('bridge-port').textContent = s.bridge.port;
+  $('panel-port').textContent = s.panel.port;
+  $('muse-dot').className = 'dot' + (s.muse2api.running ? ' on' : '');
+  $('bridge-dot').className = 'dot' + (s.bridge.running ? ' on' : '');
+  $('panel-dot').className = 'dot' + (s.panel.running ? ' on' : '');
+  $('muse-text').textContent = s.muse2api.running ? '运行中 · PID ' + s.muse2api.pids.join(',') : '未运行';
+  $('bridge-text').textContent = s.bridge.running ? '运行中 · PID ' + s.bridge.pids.join(',') : '未运行';
+  $('panel-text').textContent = '运行中 · 自 ' + s.panel.since;
+  const on = !!s.autoWriteSkill;
+  $('skill-dot').className = 'dot' + (on ? ' on' : '');
+  $('skill-text').textContent = on ? '已开启（写/改/生成自动落盘）' : '已关闭';
+  $('meta').textContent = '输出目录：' + s.outputDir + '    MCP：' + s.mcpUrl + '    更新：' + s.updated;
+}
+
+async function api(path, method='GET'){
+  const r = await fetch(path, {method, headers:{'Accept':'application/json'}});
+  return await r.json();
+}
+
+async function refresh(){
+  try { paint(await api('/api/status')); } catch(e){ say('状态读取失败：' + e); }
+}
+
+async function logs(){
+  for (const [name, id] of [['bridge','log-bridge'],['muse2api','log-muse']]){
+    try { const d = await api('/api/logs?name=' + name); $(id).textContent = d.text || '（空）'; }
+    catch(e){ $(id).textContent = '日志读取失败：' + e; }
+  }
+}
+
+async function action(path, label, confirmText){
+  if (busy) return;
+  if (confirmText && !confirm(confirmText)) return;
+  busy = true;
+  document.querySelectorAll('.bar button').forEach(b => b.disabled = true);
+  say(label + '…');
+  try {
+    const d = await api(path, 'POST');
+    const extra = [d.muse, d.bridge, d.note].filter(Boolean).join('\n');
+    say(label + '：' + (d.ok === false ? '未完全成功' : '完成') + (extra ? '\n' + extra : ''));
+  } catch(e){ say(label + '失败：' + e); }
+  finally { busy = false; document.querySelectorAll('.bar button').forEach(b => b.disabled = false); }
+  // 不需要手动刷新：后端状态/日志变化会通过事件通道主动推过来。
+}
+
+$('btn-start').onclick = () => action('/api/start', '启动全部');
+$('btn-restart').onclick = () => action('/api/restart', '重启服务', '确定重启 Muse2API 与 MuseBridge？生成中的任务会中断。');
+$('btn-stop').onclick = () => action('/api/stop', '停止服务', '确定停止两个后台服务？面板会继续运行。');
+$('btn-refresh').onclick = async () => { await refresh(); await logs(); say('已刷新。'); };
+$('btn-output').onclick = () => action('/api/open-output', '打开输出目录');
+$('btn-quit').onclick = () => action('/api/quit-panel', '退出面板', '退出后后台两个服务继续运行。要再操控请双击 open-panel.bat。');
+$('btn-shutdown').onclick = () => action('/api/shutdown-all', '关闭全部并退出', '确定停止两个服务并退出面板后台？此页面随后将无法控制。');
+$('log-refresh').onclick = logs;
+
+// 事件订阅：建立一次连接，之后只接收变化，不再反复请求状态/日志。
+const events = new EventSource('/api/events');
+events.addEventListener('open', () => { $('event-state').textContent = '事件通道：已连接'; });
+events.addEventListener('error', () => { $('event-state').textContent = '事件通道：重连中…'; });
+events.addEventListener('status', e => paint(JSON.parse(e.data)));
+events.addEventListener('logs', e => {
+  const d = JSON.parse(e.data);
+  $(d.name === 'bridge' ? 'log-bridge' : 'log-muse').textContent = d.text || '（空）';
+});
+</script>
+</body>
+</html>
