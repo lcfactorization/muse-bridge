@@ -11,6 +11,7 @@ All notable changes to this project are documented here.
 
 ### Fixed
 
+- 新增 `GET /v1/models`（透传上游，上游不可用时回退内置 muse-spark/muse-image/muse-video 清单）。此前桥接只注册了 chat/responses，客户端切换模型前探测模型列表会拿到 404，界面直接把 muse-spark 判成“不可用”。
 - 自动落盘误触发：“只输出口令/只回答/逐行输出”等问答式指令不再触发写盘；裸“输出”不再算写作意图。
 - 引用了本地文件但用户只是提问时，不再擅自把回复存进 `output`（此前会堆垃圾文件）。
 - 流式请求保持 SSE 返回，不再强制改 JSON；新增回归覆盖。

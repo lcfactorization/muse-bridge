@@ -1788,6 +1788,41 @@ class TokenGuard:
         await self.app(scope, receive, send)
 
 
+# 上游不可达时的兜底模型清单，保证客户端"切换模型"探测不会因为一个 404 直接判定不可用。
+_FALLBACK_MODELS: list[dict[str, Any]] = [
+    {"id": "muse-spark", "object": "model", "owned_by": "muse",
+     "description": "Muse Spark —— 文本 / 代码对话"},
+    {"id": "muse-image", "object": "model", "owned_by": "muse",
+     "description": "Muse Image —— 文生图 / 图像编辑"},
+    {"id": "muse-video", "object": "model", "owned_by": "muse",
+     "description": "Muse Video —— 文生视频 / 图生视频"},
+]
+
+
+async def _models_endpoint(request: Any) -> Any:
+    """透传上游 /v1/models；上游暂时不可用时返回内置清单。
+
+    客户端（WorkBuddy / WorkBuddy AI / ZCode / Cherry 等）在切换模型前普遍会
+    先探测这个端点。桥接早期只注册了 chat/completions 与 responses，探测直接
+    404，界面就把 muse-spark 标成"不可用"，与上游是否健康无关。
+    """
+    import asyncio
+
+    def _fetch() -> dict[str, Any]:
+        try:
+            with _client() as c:
+                r = c.get(API_BASE + "v1/models", timeout=5.0)
+            if r.status_code < 400:
+                data = r.json()
+                if isinstance(data, dict) and data.get("data"):
+                    return data
+        except Exception:  # noqa: BLE001
+            pass
+        return {"object": "list", "data": _FALLBACK_MODELS}
+
+    return JSONResponse(await asyncio.to_thread(_fetch))
+
+
 async def _chat_endpoint(request: Any) -> Any:
     return await handle_proxy(request, "chat/completions")
 
@@ -1800,6 +1835,7 @@ def build_http_app() -> TokenGuard:
     app = mcp.streamable_http_app()
     app.routes.append(Route("/health", lambda request: PlainTextResponse("ok")))
     # 必须是 async 端点：同步 lambda 返回 coroutine 时 Starlette 不会 await，会直接 500。
+    app.routes.append(Route("/v1/models", _models_endpoint, methods=["GET"]))
     app.routes.append(Route("/v1/chat/completions", _chat_endpoint, methods=["POST"]))
     app.routes.append(Route("/v1/responses", _responses_endpoint, methods=["POST"]))
     return TokenGuard(app, str(CFG["BRIDGE_TOKEN"]))

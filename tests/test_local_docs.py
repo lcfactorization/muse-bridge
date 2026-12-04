@@ -138,6 +138,12 @@ def main() -> None:
     proxy_url = f"http://127.0.0.1:{bridge_port}/v1/chat/completions"
     outputs: dict[str, Path] = {}
 
+    # 客户端切换模型前会探测模型列表；桥接必须转发而不是 404。
+    models = httpx.get(f"http://127.0.0.1:{bridge_port}/v1/models",
+                       headers=headers, timeout=10)
+    assert models.status_code == 200, models.text
+    assert "muse-spark" in [x["id"] for x in models.json()["data"]], models.text
+
     for ext in (".md", ".html", ".docx", ".pdf"):
         target = WORK / f"proxy{ext}"
         if target.exists():
