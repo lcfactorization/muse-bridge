@@ -1,293 +1,495 @@
-# MuseBridge
+# MuseBridge — 小白也能用的本地 Muse 桥
 
-> 一个 Windows 11 本地极简 MCP 桥：把 **ZCode / WorkBuddy 中 `@` 引用的真实本地文件**交给已部署的 [Muse2API](https://github.com/czg86389-hub/muse2api) 处理，并把生成/修改后的结果自动保存到 Windows 固定目录。
+> **一句话**：装上它以后，你在 WorkBuddy 或 ZCode 里用 `@` 指一个本地文件，AI 就能真的读到这个文件的**内容**，处理完的结果会自动存回你电脑的固定文件夹。
 >
-> 不新造 Agent、不改 Muse2API 源码、不建数据库、不做 Web 前端、不跑后台任务队列。一个 Python 文件 + 两个 PowerShell 脚本 + 一份 JSON 配置。
-
-English summary: a minimal local MCP bridge on Windows 11. It reads real local files referenced with `@` in ZCode/WorkBuddy, sends their **actual content** (not a path string) to an existing Muse2API instance, and saves results to a fixed local output directory. Single-file Python MCP server over Streamable HTTP, token-protected, no changes to Muse2API.
+> 它是**Windows 11 本地小工具**，不需要云服务器、不需要数据库、不需要 Node.js，也不会改动你已有的 Muse2API。
 
 ---
 
-## 目录
+## 目录（只看前 6 节就能用起来）
 
-- [1. 它解决什么问题](#1-它解决什么问题)
-- [2. 架构与数据流](#2-架构与数据流)
-- [3. 已验证环境](#3-已验证环境)
-- [4. 安装](#4-安装)
-- [5. 启动](#5-启动)
-- [6. 客户端接入（WorkBuddy / ZCode）](#6-客户端接入workbuddy--zcode)
-- [7. 七个 MCP 工具](#7-七个-mcp-工具)
-- [8. 实际用法示例](#8-实际用法示例)
-- [9. 配置参考](#9-配置参考)
-- [10. 安全设计](#10-安全设计)
-- [11. 能力边界（重要）](#11-能力边界重要)
-- [12. 当前限制](#12-当前限制)
-- [13. 验收记录](#13-验收记录)
-- [14. 文档索引](#14-文档索引)
-
----
-
-## 1. 它解决什么问题
-
-在 ZCode 或 WorkBuddy 里，用户习惯用 `@` 引用本地文件，例如：
-
-```
-@D:\MuseBridge\input\documents\合同.pdf  总结付款条款
-```
-
-但 Agent 默认只能拿到**文件名或路径字符串**：
-
-- 它不会自动读取 PDF/DOCX 的真实内容；
-- 它无法把 Windows 本地路径直接交给远端 Muse.ai —— 远端服务器读不到你的磁盘；
-- Muse2API 虽然提供了 chat / 文生图 / 图生图 / 视频接口，但**没有"聊天附件上传"接口**，也没有"把结果写回 Windows 目录"的能力。
-
-MuseBridge 补的正是这一段：
-
-1. **本地读取**：Python 在 Windows 本机读取 `@` 引用的真实文件内容（图片读二进制，PDF/DOCX 抽文本，MD/TXT 读全文）。
-2. **真实上传**：图片以 multipart 文件、视频参考图以 data URL 传给 Muse2API；从不把路径字符串发给远端。
-3. **落盘保存**：生成的图片/视频、改写后的文档，统一写入固定 `output\` 目录，返回**真实绝对路径**给 Agent。
-4. **安全边界**：路径白名单、扩展名/大小限制、令牌鉴权、只监听 localhost、永不覆盖原文件。
-
-一句话：**Muse 只负责模型处理，MuseBridge 负责本机文件读写。**
+- [0. 先弄明白：这是什么、为什么需要它](#0-先弄明白这是什么为什么需要它)
+- [1. 你需要准备什么（依赖清单）](#1-你需要准备什么依赖清单)
+- [2. 第一步：确认 Muse2API 能用](#2-第一步确认-muse2api-能用)
+- [3. 第二步：拿到 API Key](#3-第二步拿到-api-key)
+- [4. 第三步：拿到本项目并填写配置](#4-第三步拿到本项目并填写配置)
+- [5. 第四步：一键安装（install.ps1）](#5-第四步一键安装installps1)
+- [6. 第五步：一键启动（start-muse.ps1）](#6-第五步一键启动start-muse.ps1)
+- [7. 第六步：让 WorkBuddy 认识它](#7-第六步让-workbuddy-认识它)
+- [8. 第七步：第一次实测（照着做）](#8-第七步第一次实测照着做)
+- [9. 日常怎么用（各种场景复制即可）](#9-日常怎么用各种场景复制即可)
+- [10. 结果去哪找 / 文件怎么放](#10-结果去哪找--文件怎么放)
+- [11. 常见名词解释（白话版）](#11-常见名词解释白话版)
+- [12. 出问题了怎么办](#12-出问题了怎么办)
+- [13. ZCode 用户看这里（可选）](#13-zcode-用户看这里可选)
+- [14. 给懂行的人：架构与能力边界](#14-给懂行的人架构与能力边界)
+- [15. 文档索引](#15-文档索引)
 
 ---
 
-## 2. 架构与数据流
+## 0. 先弄明白：这是什么、为什么需要它
+
+### 0.1 你平时遇到的尴尬
+
+在 WorkBuddy 里你可能会这么写：
 
 ```
-                       一个 Windows 启动入口
-                start-muse.ps1（同时管控两个进程）
-                              │
-              ┌───────────────┴───────────────┐
-              ▼                               ▼
-   ┌─────────────────────┐         ┌──────────────────────────┐
-   │  Muse2API  :18610   │  HTTP   │  MuseBridge  :18611      │
-   │  现有部署，不改动    │◄────────│  muse_bridge.py          │
-   │  账号池 / Cookie    │  Bearer │  文件读写 + MCP 服务     │
-   │  Chromium / 额度    │         │  TokenGuard 鉴权         │
-   └──────────┬──────────┘         └────────────┬─────────────┘
-              │                                 │
-              ▼                                 │ Streamable HTTP
-        Muse.ai 网页                              │ /mcp
-        （模型处理 / 生成）                        │
-                                       ┌─────────┴─────────┐
-                                       ▼                   ▼
-                                  WorkBuddy            ZCode CLI
-                                  @ 本地文件           @ 本地文件
+@D:\我的文档\合同.pdf  帮我总结一下
 ```
 
-**为什么是两个进程而不是把 MCP 塞进 Muse2API？**
+看起来你"给了文件"，但实际上很多 Agent 只拿到了**一串文件路径文字**，并没有真的打开 PDF 读里面的字。它可能会编内容，或者说"我看不到这个文件"。
 
-Muse2API 继续维护自己的账号池、Chromium 会话和生成队列；MuseBridge 直接操作 Windows 文件系统。两者通过本机 HTTP 通信。这样即使 Muse2API 跑在 Docker 里，也不需要把整个 Windows 磁盘暴露给容器。所谓"一起启动"是指**一个 PowerShell 入口控制两个进程**，不是塞进同一个进程。
+原因很简单：**AI 模型在远端服务器上，它读不到你 Windows 电脑磁盘上的文件。**
 
-**典型调用链（以 PDF 为例）：**
+### 0.2 MuseBridge 帮你补上这一段
 
 ```
-Agent 识别 @ 文件  →  得到真实绝对路径 D:\MuseBridge\input\documents\合同.pdf
-        ↓
-muse_chat_files(paths, question)
-        ↓
-Python 校验白名单/扩展名/大小 → pypdf 抽取真实文本层
-        ↓
-POST /v1/chat/completions（文本 + 问题）
-        ↓
-Muse2API → Muse.ai 回答 → 返回文本
-        ↓
-Python 写入 output\markdown\合同.md（不覆盖原名）
-        ↓
-返回真实绝对路径给 Agent
+你 @ 一个本地文件
+      ↓
+MuseBridge 在【你的电脑】上把文件真实打开、读取内容   ← 关键一步
+      ↓
+把真实内容传给 Muse.ai（通过你已有的 Muse2API）
+      ↓
+Muse.ai 处理完，把结果传回
+      ↓
+MuseBridge 把结果保存到【你的电脑】的 output 文件夹，并告诉 AI 确切路径
 ```
 
-详细设计见 [ARCHITECTURE.md](ARCHITECTURE.md)。
+### 0.3 三个好处
+
+1. **真读文件**：PDF/DOCX 抽真实文本，图片读真实字节，不是只传文件名。
+2. **真存本地**：生成的图片/视频、改好的文档，直接落到 `D:\MuseBridge\output\`，不用手动复制。
+3. **不折腾**：不改 Muse2API、不装数据库、不装 Node.js、不要 Docker。一个 Python 文件 + 两个脚本。
+
+### 0.4 它不是什么
+
+- 不是新的 AI 助手（继续用 WorkBuddy / ZCode）；
+- 不是 Muse2API 的替代品（你原来的服务照常跑）；
+- 不是跨平台工具（**目前只支持 Windows 11**）。
 
 ---
 
-## 3. 已验证环境
+## 1. 你需要准备什么（依赖清单）
 
-本项目在以下真实环境中安装、运行并验收通过（2026-12-04）：
+请逐项对照，缺哪个装哪个。
 
-| 组件 | 版本 / 事实 |
-|---|---|
-| 操作系统 | Windows 11 |
-| Python | 3.14（3.11+ 均可） |
-| mcp SDK | 1.27.1（FastMCP） |
-| Muse2API | 1.6.14，本机 `D:\muse2api`，端口 18610 |
-| ZCode | 4.0.0（依据其源码文档校正确认 MCP 配置） |
-| WorkBuddy | 通过 `~/.workbuddy/mcp.json` 接入 |
-| 传输协议 | MCP Streamable HTTP；握手版本 `2025-11-25`（legacy era） |
+| 序号 | 需要什么 | 怎么确认 / 怎么装 |
+|---|---|---|
+| ① | **Windows 11** | 右键"此电脑"→ 属性，看系统版本 |
+| ② | **Python 3.11 或更新** | 打开 PowerShell（下面教你怎么开），输入 `python --version`，显示 `Python 3.11.x` 或更高即可。没有就去 https://www.python.org/downloads/ 下载安装，**安装时一定勾选 "Add Python to PATH"** |
+| ③ | **Muse2API 已安装并能用** | 你之前已经部署过（默认在 `D:\muse2api`，端口 18610）。本文第 2 节教你确认 |
+| ④ | **Muse2API 的 API Key** | 在 `D:\muse2api\.env` 文件里，第 3 节教你取 |
+| ⑤ | **WorkBuddy 或 ZCode** | 至少一个。本指南主用 WorkBuddy 演示 |
+| ⑥ | **PowerShell** | Windows 自带，不用装 |
 
-**关于 Muse2API 的关键事实**：1.6.14 版本**没有** `/v1/chat/attachments`。现有接口只有：
+### 怎么打开 PowerShell
 
-| 操作 | 实际接口 |
-|---|---|
-| 健康检查 | `GET /healthz` |
-| 鉴权检查 | `GET /v1/models` |
-| 文本对话 | `POST /v1/chat/completions`（**不支持图片附件**） |
-| 文生图 | `POST /v1/images/generations` |
-| 图像编辑/附件上传 | `POST /v1/images/edits`（multipart，`image`/`file` 字段可重复） |
-| 图片任务轮询 | `GET /v1/images/tasks/{id}` |
-| 视频生成 | `POST /v1/videos`（参考图用 data URL） |
-| 视频任务轮询 | `GET /v1/videos/{id}` |
-| 下载结果 | `GET /v1/media/{name}` |
+按键盘 `Win + X`，在弹出菜单里选 **"终端"** 或 **"Windows PowerShell"**。
 
-本项目只调用这些真实存在的接口，不做任何"假装支持"的封装。若未来 Muse2API 增加附件聊天接口，可在 `muse_chat_files` 中平滑扩展。
+后面所有以 `powershell` 开头的命令，都在这里执行。
+
+### 一个小提醒：如果复制命令报错
+
+- 路径里有中文或空格时，命令里已经加了引号，照抄即可；
+- 如果提示"无法加载文件，因为在此系统上禁止运行脚本"，说明要加 `-ExecutionPolicy Bypass`，本文的命令都已经加了；
+- 不要直接双击 `.ps1` 文件，一定要用本文给的命令。
 
 ---
 
-## 4. 安装
+## 2. 第一步：确认 Muse2API 能用
 
-前置条件：
+MuseBridge 是"搭便车"的，必须等你原来的 Muse2API 服务能跑。
 
-- Windows 11；
-- Python 3.11+ 已加入 PATH；
-- 已部署并正在运行 Muse2API（默认 `http://127.0.0.1:18610`），且知道其 API Key（在 `D:\muse2api\.env` 的 `MUSE2API_KEY`）；
-- WorkBuddy 或 ZCode 至少其一。
+### 2.1 看服务在不在
+
+在 PowerShell 里输入：
 
 ```powershell
-cd D:\MuseBridge
-powershell -ExecutionPolicy Bypass -File .\install.ps1
+netstat -ano | findstr ":18610"
 ```
 
-`install.ps1` 会：
+- 如果看到类似 `TCP 127.0.0.1:18610 ... LISTENING`，说明**已经在跑**，跳到 2.2。
+- 如果什么都没显示，先启动它：
 
-1. 检查系统 Python；
-2. 创建 `.venv`（`--system-site-packages`，继承系统已装依赖，**离线/代理环境也不会因为重复下载而失败**）；
-3. 校验 `mcp` / `httpx` / `pypdf` 是否可用，缺失时才尝试 pip 安装，并最终再次校验；
-4. 建立 `input\` / `output\` / `temp\` 子目录；
-5. 读取 `config.json` 中的令牌；
-6. **先备份、再合并** WorkBuddy 与 ZCode 的 MCP 配置——绝不覆盖已有服务器（备份文件名带时间戳，如 `mcp.json.bak-20261204-101053`）。
+```powershell
+powershell -ExecutionPolicy Bypass -File D:\muse2api\start.ps1
+```
 
-> 首次使用：从 `config.example.json` 复制出 `config.json`，填入 `API_KEY`（Muse2API 的 Key）与 `BRIDGE_TOKEN`（可用任意随机串，如 `mb_` + 一段随机字符）。`config.json` 含密钥，已在 `.gitignore` 中排除，**不要提交或分享**。
+> 这个脚本就是你原来用的启动方式，不会动你的账号、Cookie 和数据。启动后窗口别关。
+
+### 2.2 用浏览器确认
+
+打开浏览器访问：
+
+```
+http://127.0.0.1:18610/healthz
+```
+
+看到 `ok` 或类似正常响应就对了。
+
+也可以在 PowerShell 里试：
+
+```powershell
+curl http://127.0.0.1:18610/healthz
+```
 
 ---
 
-## 5. 启动
+## 3. 第二步：拿到 API Key
+
+MuseBridge 需要凭这个 Key 才能调用 Muse2API。
+
+在 PowerShell 里输入：
+
+```powershell
+Get-Content D:\muse2api\.env | Select-String "MUSE2API_KEY"
+```
+
+会显示类似：
+
+```
+MUSE2API_KEY=muse_xxxxxxxxxxxxxxxx
+```
+
+**把 `=` 后面那一整串复制下来**，等下要填进配置里。
+
+> ⚠️ 这个 Key 等同你的账号凭证，**不要发到群里、不要截图外传、不要提交到 GitHub**。
+
+---
+
+## 4. 第三步：拿到本项目并填写配置
+
+### 4.1 项目在哪
+
+本指南假设项目放在：
+
+```
+D:\MuseBridge\
+```
+
+里面应该有这些文件：
+
+```
+D:\MuseBridge\
+├─ muse_bridge.py          ← 核心程序（不用改）
+├─ config.example.json     ← 配置模板
+├─ install.ps1             ← 一键安装脚本
+├─ start-muse.ps1          ← 一键启动脚本
+├─ README.md               ← 本说明
+└─ ...（文档文件）
+```
+
+如果你是从 GitHub 下载的 zip，解压到 `D:\MuseBridge\` 即可。
+
+### 4.2 生成自己的配置文件
+
+第一步，复制模板。在 PowerShell 里执行：
+
+```powershell
+Copy-Item D:\MuseBridge\config.example.json D:\MuseBridge\config.json
+```
+
+第二步，用记事本打开 `D:\MuseBridge\config.json`：
+
+```powershell
+notepad D:\MuseBridge\config.json
+```
+
+你会看到这样的内容（**示例**）：
+
+```json
+{
+  "API_BASE_URL": "http://127.0.0.1:18610",
+  "API_KEY": "<从 D://muse2api//.env 读取，勿提交>",
+  "OUTPUT_DIR": "D:/MuseBridge/output",
+  "ALLOWED_INPUT_ROOTS": ["D:/MuseBridge/input", "D:/MuseBridge/temp"],
+  "BRIDGE_TOKEN": "<自动生成，勿提交>",
+  "BRIDGE_HOST": "127.0.0.1",
+  "BRIDGE_PORT": 18611,
+  "REQUEST_TIMEOUT_SEC": 180,
+  "POLL_INTERVAL_SEC": 3,
+  "MAX_POLL_SEC": 600,
+  "MAX_FILE_BYTES": 41943040,
+  "MAX_TOTAL_BYTES": 104857600,
+  "MAX_FILES": 10
+}
+```
+
+**只需要改两个地方**：
+
+1. `API_KEY`：把第 3 节复制的那串 Key 粘进去，替换掉尖括号那一坨。改完类似：
+   ```json
+   "API_KEY": "muse_xxxxxxxxxxxxxxxx",
+   ```
+   > 注意：引号要保留，别把引号一起删了。
+
+2. `BRIDGE_TOKEN`：这是**你自己定的密码**，WorkBuddy 连过来时要对上。可以随便写一段字母数字，比如：
+   ```json
+   "BRIDGE_TOKEN": "mybridge20261204abc",
+   ```
+   想自动生成也行，在 PowerShell 里执行这句，把输出结果粘进去：
+   ```powershell
+   "mb_" + [Convert]::ToBase64String((1..24 | ForEach-Object { Get-Random -Max 256 }) -as [byte[]])
+   ```
+
+其余字段**保持默认就行**，不用动。
+
+保存并关闭记事本（`Ctrl + S`）。
+
+> 提醒：`config.json` 含密钥，已经在 `.gitignore` 里排除，**永远不要上传到 GitHub**。
+
+---
+
+## 5. 第四步：一键安装（install.ps1）
+
+这一步会自动装好 Python 依赖、建好文件夹、并帮你把 WorkBuddy / ZCode 配置好。
+
+在 PowerShell 里执行：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File D:\MuseBridge\install.ps1
+```
+
+正常会看到类似输出：
+
+```
+========== MuseBridge 安装 ==========
+项目目录：D:\MuseBridge
+系统 Python：C:\Python314\python.exe
+创建虚拟环境（继承系统已装依赖）...
+依赖校验通过。
+已备份：C:\Users\你的用户名\.workbuddy\mcp.json.bak-20261204-101053
+已注册 muse-bridge → C:\Users\你的用户名\.workbuddy\mcp.json
+...
+========== 安装完成 ==========
+```
+
+**看到"依赖校验通过"和"已注册 muse-bridge"就成功了。**
+
+### 这一步做了什么（了解即可）
+
+- 建了一个独立的 Python 小环境 `.venv`（不会污染你系统里的 Python）；
+- 检查 `mcp`、`httpx`、`pypdf` 这三个依赖是否齐全；
+- 建好 `input\`、`output\`、`temp\` 文件夹；
+- **先备份再修改** WorkBuddy / ZCode 的配置文件，把 MuseBridge 加进去，不覆盖你已有的其他服务。
+
+### 如果卡在下载
+
+脚本会优先复用你系统里已装的包，一般不用下载。如果确实卡在 pip 下载（网络/代理问题），等网络好了重新运行一次上面的命令即可。
+
+---
+
+## 6. 第五步：一键启动（start-muse.ps1）
+
+每次开机后，只需要运行这一个命令：
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File D:\MuseBridge\start-muse.ps1
 ```
 
-脚本行为：
+正常输出：
 
-1. 检测 18610 端口：Muse2API 已在运行则**复用现有进程**；否则调用其原有 `D:\muse2api\start.ps1` 启动；
-2. 等待 Muse2API 健康；
-3. 检测 18611 端口：Bridge 未在运行则用 `.venv\Scripts\python.exe` 启动 `muse_bridge.py`；
-4. 访问 `http://127.0.0.1:18611/health` 做健康检查；
-5. 打印两个服务的地址。
+```
+========== Muse2API + MuseBridge ==========
+Muse2API 已在 18610 运行，复用现有进程。
+启动 MuseBridge（18611）...
+Bridge /health：ok
 
-以后日常只需运行这一个脚本，**不需要单独启动 Bridge**。
+两个服务均已就绪：
+  Muse2API   http://127.0.0.1:18610
+  MuseBridge http://127.0.0.1:18611/mcp
+```
 
-手动启动（调试用）：
+**这个窗口保持开着**，MuseBridge 就在运行了。
+
+脚本很聪明：
+
+- Muse2API 已经开着 → 直接复用，不重复启动；
+- MuseBridge 已经开着 → 也不重复启动；
+- 两个都关着 → 都帮你拉起来。
+
+### 确认 Bridge 活着
+
+浏览器打开：
+
+```
+http://127.0.0.1:18611/health
+```
+
+显示 `ok` 就对了。
+
+---
+
+## 7. 第六步：让 WorkBuddy 认识它
+
+第 5 步的 `install.ps1` **已经自动帮你配置好了**。所以大多数情况下你不用手动改任何东西。
+
+但建议你确认一下：
+
+### 7.1 找到配置文件
+
+WorkBuddy 的 MCP 配置在：
+
+```
+C:\Users\你的用户名\.workbuddy\mcp.json
+```
+
+不知道"你的用户名"是什么？在 PowerShell 里执行：
 
 ```powershell
-D:\MuseBridge\.venv\Scripts\python.exe D:\MuseBridge\muse_bridge.py
-# stdio 模式（某些只支持 stdio 的客户端）：
-D:\MuseBridge\.venv\Scripts\python.exe D:\MuseBridge\muse_bridge.py --stdio
+echo $env:USERPROFILE
 ```
 
----
+### 7.2 打开看看
 
-## 6. 客户端接入（WorkBuddy / ZCode）
+```powershell
+notepad "$env:USERPROFILE\.workbuddy\mcp.json"
+```
 
-两者共用**同一个** Bridge 进程，不复制代码、不跑两套。
-
-### WorkBuddy
-
-配置文件：`C:\Users\stere\.workbuddy\mcp.json`
+里面应该有一项长这样：
 
 ```json
-{
-  "mcpServers": {
-    "muse-bridge": {
-      "type": "streamableHttp",
-      "url": "http://127.0.0.1:18611/mcp",
-      "headers": { "X-Bridge-Token": "<config.json 中的 BRIDGE_TOKEN>" },
-      "timeout": 60000
-    }
-  }
+"muse-bridge": {
+  "type": "streamableHttp",
+  "url": "http://127.0.0.1:18611/mcp",
+  "headers": { "X-Bridge-Token": "你在 config.json 里写的 BRIDGE_TOKEN" },
+  "timeout": 60000
 }
 ```
 
-### ZCode CLI 4.0.0
+令牌必须和第 4 步填的 `BRIDGE_TOKEN` **一模一样**。
 
-配置文件：`C:\Users\stere\.zcode\cli\config.json`
+### 7.3 让配置生效
 
-```json
-{
-  "mcp": {
-    "servers": {
-      "muse-bridge": {
-        "type": "http",
-        "url": "http://127.0.0.1:18611/mcp",
-        "enabled": true,
-        "timeoutMs": 60000,
-        "protocolVersion": "legacy",
-        "headers": { "X-Bridge-Token": "<同上>" }
-      }
-    }
-  }
-}
+**关掉 WorkBuddy 重新打开**，或者新开一个会话。MCP 配置通常在启动时读取。
+
+### 7.4 看看工具在不在
+
+在 WorkBuddy 对话框里输入：
+
+```
+请调用 muse_status 检查 Muse 服务状态
 ```
 
-**为什么写 `protocolVersion: "legacy"`？** ZCode 4.0.0 支持 dual-era 协商，默认 `auto` 会先探测 modern（`2026-07-28`）协议。MuseBridge 基于 FastMCP 1.27.1，握手协商为 `2025-11-25`（legacy era）。显式写 `legacy` 可让 ZCode 跳过 modern 探测、直接走旧握手，避免误判为"协议不兼容"。该字段在其 schema 中是合法枚举值（`auto` / `legacy` / `2026-07-28`）。
+如果它返回了"健康检查 /healthz：HTTP 200、鉴权正常"，说明**全部接通了**。
 
-`features.mcp` 在 ZCode 4.0.0 中默认为 `true`，无需显式开启。
-
-**工具名带命名空间前缀**：ZCode 会把工具呈现为 `mcp__muse-bridge__<工具名>`。这是正常的，不是工具找不到。
-
-**重要**：工具能注册不等于鉴权通过。客户端必须带正确的 `X-Bridge-Token`，否则请求被 401 拒绝。配置修改后，一般需要在新会话中生效。
+> 注：某些客户端会把工具名显示成 `mcp__muse-bridge__muse_status`，这是正常的前缀，不是出错。
 
 ---
 
-## 7. 七个 MCP 工具
+## 8. 第七步：第一次实测（照着做）
 
-| 工具 | 用途 | 是否消耗额度 |
-|---|---|---|
-| `muse_status` | 检查 Muse2API 连通性与鉴权，报告输出目录 | 否 |
-| `muse_chat_files` | 把本地文件真实读入并交给 Muse 处理 | 是（文本类按 chat 计费） |
-| `muse_rewrite_md` | 读取 MD/TXT，Muse 修改后另存新文件 | 是 |
-| `muse_generate_image` | 文生图并下载 | 是 |
-| `muse_edit_image` | 上传本地图片真实内容并编辑，下载新图 | 是 |
-| `muse_generate_video` | 可选本地参考图，轮询任务并下载 MP4 | 是 |
-| `muse_save_output` | 把文本保存到 output 固定目录 | 否 |
+按顺序做这三个测试，**先不花钱（不消耗生成额度）**，确认链路通。
 
-每个工具的参数、返回值、内部调用链与错误行为，见 [API_REFERENCE.md](API_REFERENCE.md)。
+### 测试 1：服务体检（免费）
+
+在 WorkBuddy 里说：
+
+```
+请调用 muse_status
+```
+
+期望看到：
+
+```
+健康检查 /healthz：HTTP 200
+鉴权 /v1/models：正常，模型数 3
+输出目录：D:\MuseBridge\output
+```
+
+✅ 通过 → 继续。
+
+### 测试 2：存一个文件（免费）
+
+```
+请调用 muse_save_output，内容写"这是 MuseBridge 的测试"，文件名写"测试.md"
+```
+
+然后去 `D:\MuseBridge\output\markdown\` 看，应该有 `测试.md`。
+
+再执行一次同样的话，会出现 `测试_1.md` —— **原文件不会被覆盖**，这是刻意设计。
+
+✅ 通过 → 继续。
+
+### 测试 3：真的读一个文档（会消耗一点文本额度）
+
+① 用记事本建一个测试文件：
+
+```powershell
+notepad D:\MuseBridge\input\other\测试文档.md
+```
+
+在记事本里写：
+
+```
+MuseBridge 测试文档
+关键结论：桥接器能真实读取本地文件并交给 Muse 处理。
+```
+
+保存关闭。
+
+② 在 WorkBuddy 里说（**注意 `@` 后面是真实路径**）：
+
+```
+@D:\MuseBridge\input\other\测试文档.md
+请调用 muse_rewrite_md，把它精简成一句话，保存到 output。
+```
+
+③ 去 `D:\MuseBridge\output\markdown\` 看，应该出现一个改写后的新文件；原文件 `测试文档.md` 一字未动。
+
+✅ 三项全过 → 你已经会用了。
+
+### 测试 4（可选）：生成一张图（消耗额度）
+
+```
+请调用 muse_generate_image，生成一张蓝色圆形图标，1:1，保存到 output
+```
+
+几秒到几十秒后，图片会出现在 `D:\MuseBridge\output\images\`。
 
 ---
 
-## 8. 实际用法示例
+## 9. 日常怎么用（各种场景复制即可）
 
-> 关键：`@` 只是 Agent 的文件引用方式，**必须让 Agent 把真实绝对路径传给工具**，不能只传文件名或描述。MuseBridge 会先在本地读取真实内容再上传。
+> **最关键的一句话**：`@` 引用文件时，AI 必须把**真实绝对路径**传给工具。如果你只说"那个 PDF"，它没法处理。所以养成习惯：写完整路径。
 
-**场景 1 — PDF 提问**
+把文件放到 `D:\MuseBridge\input\` 下面（分了 `images\`、`documents\`、`other\` 三个子文件夹），然后这样用：
+
+### 场景 A：问 PDF
 
 ```
 @D:\MuseBridge\input\documents\合同.pdf
 请调用 muse_chat_files，总结这份合同的付款条款，结果保存到 output。
 ```
 
-**场景 2 — DOCX 提问**
+### 场景 B：问 Word（DOCX）
 
 ```
 @D:\MuseBridge\input\documents\报告.docx
 请调用 muse_chat_files，这份报告的关键结论是什么？
 ```
 
-**场景 3 — 修改本地 Markdown（不覆盖原件）**
+### 场景 C：改 Markdown / TXT
 
 ```
 @D:\MuseBridge\input\other\文章.md
 请调用 muse_rewrite_md，精简为 500 字并保留所有结论。
 ```
 
-**场景 4 — 编辑本地图片**
+### 场景 D：编辑图片
 
 ```
 @D:\MuseBridge\input\images\logo.png
 请调用 muse_edit_image，改成鲜艳明亮的彩色风格，保留主体构图。
 ```
 
-**场景 5 — 图生视频（真实案例）**
+### 场景 E：文生图
+
+```
+请调用 muse_generate_image，生成一张 16:9 的科技主题宣传图。
+```
+
+### 场景 F：图生视频（真实案例）
 
 ```
 @D:\MuseBridge\input\images\小兔子.webp
@@ -296,105 +498,192 @@ D:\MuseBridge\.venv\Scripts\python.exe D:\MuseBridge\muse_bridge.py --stdio
 resolution 用 480p，输出到 output\videos。
 ```
 
-该案例已实测：生成 20.04 秒、960×960、H.264 + AAC、10.6 MB 的 MP4；音频经转录确认确实是普通话《小星星》歌词。
+这个案例已实测成功：生成 20.04 秒、960×960、带音效的 MP4，音频经转录确认确实是普通话《小星星》歌词。视频耗时约 3 分钟，请耐心等。
 
-**场景 6 — 纯文生图**
+### 七个工具速查
 
-```
-请调用 muse_generate_image，生成一张 16:9 科技主题宣传图。
-```
-
----
-
-## 9. 配置参考
-
-`config.json` 字段（模板见 `config.example.json`）：
-
-| 字段 | 默认值 | 说明 |
+| 工具名 | 干什么 | 花钱吗 |
 |---|---|---|
-| `API_BASE_URL` | `http://127.0.0.1:18610` | 现有 Muse2API 地址 |
-| `API_KEY` | 必填 | Muse2API 的 Key，从 `D:\muse2api\.env` 读取 |
-| `OUTPUT_DIR` | `<项目>\output` | 唯一写入根目录 |
-| `ALLOWED_INPUT_ROOTS` | `input`、`temp` | 允许读取的根目录白名单 |
-| `BRIDGE_TOKEN` | 必填 | MCP 访问令牌 |
-| `BRIDGE_HOST` | `127.0.0.1` | 只监听本机 |
-| `BRIDGE_PORT` | `18611` | MCP 端口 |
-| `REQUEST_TIMEOUT_SEC` | `180` | 单次 HTTP 超时 |
-| `POLL_INTERVAL_SEC` | `3` | 任务轮询间隔 |
-| `MAX_POLL_SEC` | `600` | 任务最长等待（视频建议 ≥600） |
-| `MAX_FILE_BYTES` | `41943040` | 单文件上限 40 MiB |
-| `MAX_TOTAL_BYTES` | `104857600` | 单次总计上限 100 MiB |
-| `MAX_FILES` | `10` | 单次最多文件数 |
-
-这些上限与 Muse2API 自身的附件限制一致。
+| `muse_status` | 检查服务是否正常 | 免费 |
+| `muse_save_output` | 把文字存到 output | 免费 |
+| `muse_chat_files` | 问 PDF/DOCX/MD/TXT，或处理图片 | 消耗额度 |
+| `muse_rewrite_md` | 改写 MD/TXT，另存新文件 | 消耗额度 |
+| `muse_generate_image` | 文生图 | 消耗额度 |
+| `muse_edit_image` | 编辑本地图片 | 消耗额度 |
+| `muse_generate_video` | 生成视频（可带参考图） | 消耗额度 |
 
 ---
 
-## 10. 安全设计
+## 10. 结果去哪找 / 文件怎么放
 
-- **网络**：只监听 `127.0.0.1`，不对外暴露；MCP 每个请求都要带正确令牌（`Authorization: Bearer` 或 `X-Bridge-Token`），否则 401。未带令牌的连接已实测被拒绝。
-- **路径白名单**：只接受 `ALLOWED_INPUT_ROOTS` 下的真实文件；`Path.resolve()` 按符号链接的真实目标判断，阻止逃逸；已实测 `C:\Windows\win.ini` 和 `D:\MuseBridge\..\muse2api\app.py` 均被拒绝。
-- **类型与大小**：扩展名白名单、单文件 40 MiB / 总计 100 MiB / 单次 10 个文件。
-- **不覆盖、不删除**：同名输出自动加 `_1`、`_2` 序号；原文件只读；工具集中没有删除能力。
-- **不执行任意命令**：不调用 Shell，不做进程注入，不 hook 运行中的程序。
-- **密钥隔离**：`config.json` 含 API Key 与令牌，已加入 `.gitignore`；示例文件只放占位符。
+### 输入放这里（只读）
 
----
+```
+D:\MuseBridge\input\
+├─ images\       图片
+├─ documents\    文档
+└─ other\        其他
+```
 
-## 11. 能力边界（重要）
+还有 `D:\MuseBridge\temp\` 也可以放。
 
-当前 Muse2API（1.6.14）没有聊天附件接口，因此：
+**放其他位置会报错**：这是安全设计，防止 AI 乱读你电脑上的文件。要放宽，改 `config.json` 的 `ALLOWED_INPUT_ROOTS` 后重启 Bridge。
 
-- **PDF / DOCX / MD / TXT**：由 MuseBridge 在本机抽取**真实文本**，再走 `/v1/chat/completions`。答案来自文本层；扫描版 PDF 无文本层会**明确报错**，不会假装"已看懂"。
-- **JPG / PNG / WebP**：走 `/v1/images/edits` 的**真实 multipart 上传**——Muse 确实收到了文件字节，返回的是**生成结果图**，不是"基于图片的文字问答"。工具返回值会如实说明处理方式。
-- **不把路径字符串发给远端**：所有文件都在本机读取后才上传。
-- **不要把"上传成功"等同于"模型理解"**：`muse_chat_files` 的返回值明确区分了这两种情况。
+### 输出在这里
 
-若日后 Muse2API 增加 `/v1/chat/attachments`，可在 `muse_chat_files` 里增加原生附件分支，无需改动其他工具。
+```
+D:\MuseBridge\output\
+├─ images\       生成/编辑的图片
+├─ videos\       生成的视频
+├─ documents\    预留
+└─ markdown\     文档问答与改写结果
+```
 
----
-
-## 12. 当前限制
-
-诚实说明本项目**现在不做什么**：
-
-- 仅支持 **Windows 11**（路径、PowerShell 脚本、venv 布局均为 Windows 设计）。
-- 目前主要验证于 **WorkBuddy**；ZCode 4.0.0 的配置已按其源码校验，但尚未在 ZCode 会话中做交互式端到端验证。
-- 仅对接一个 Muse2API 实例；不做账号池管理、不做额度统计。
-- 不支持扫描版 PDF 的 OCR（无文本层即报错）。
-- 不解析 DOCX 的批注/页眉页脚/复杂版式，只抽正文文本；PDF 的"修改"不等于无损重建原 PDF。
-- 视频最长等待 600 秒；超长任务可调大 `MAX_POLL_SEC`。
-- 不支持任意程序执行、不提供插件系统。
+工具返回的路径就是**真实绝对路径**，直接复制去用即可。同名文件会自动加 `_1`、`_2`，**永远不会覆盖**。
 
 ---
 
-## 13. 验收记录
+## 11. 常见名词解释（白话版）
 
-以下均在本项目上**实际执行**通过：
-
-- 从零删除 `.venv` 后运行 `install.ps1`：干净安装、依赖校验、双端 MCP 注册与备份。
-- `start-muse.ps1` 一键启动：复用已有 Muse2API，从 venv 拉起 Bridge。
-- MCP 握手与 7 个工具列表；`muse_status` 真连 18610（鉴权正常，3 个模型）。
-- 无令牌 / 错令牌 → HTTP 401；路径穿越 / 白名单外路径 → 明确拒绝。
-- 同名保存 → 自动另存 `_1`，原文件不变。
-- PDF：真实文本层 `ZCODE-PDF-42` 被 Muse 正确回答；DOCX：正文被正确回答。
-- `muse_edit_image`：真实 multipart 上传，原图 SHA-256 前后一致，返回新图。
-- `muse_generate_image`：真实下载 1600×1600 WebP。
-- `muse_generate_video`：20 秒小兔子唱《小星星》MP4，ffprobe 实测 20.04s / 960×960 / H.264+AAC；抽帧确认画面延续；音频转录确认普通话歌词。
-
-> 测试额度提示：真实生成测试请先只做一张图 / 一段短视频，确认链路后再扩大。
+| 名词 | 白话解释 |
+|---|---|
+| **Muse2API** | 你原来就装好的服务，把 Muse.ai 包装成标准接口。Bridge 通过它调用 Muse |
+| **MCP** | 一种让 AI 工具调用外部能力的标准。这里让 WorkBuddy 能调用 MuseBridge 的功能 |
+| **Streamable HTTP** | Bridge 和 WorkBuddy 之间说话的方式，走本机网络，不对外 |
+| **API Key** | Muse2API 的钥匙，证明"我是主人"，在 `.env` 里 |
+| **BRIDGE_TOKEN** | MuseBridge 自己的小密码，WorkBuddy 连过来要对上 |
+| **白名单** | 只允许读指定文件夹，其他一律拒绝 |
+| **绝对路径** | 从盘符开始的完整路径，如 `D:\MuseBridge\input\a.png`；相对路径 `a.png` 不行 |
+| **venv** | Python 的独立小环境，装依赖不污染系统 |
+| **轮询** | 视频生成要几分钟，Bridge 每隔 3 秒去问一次"好了没" |
 
 ---
 
-## 14. 文档索引
+## 12. 出问题了怎么办
+
+### 12.1 三步快速体检
+
+```powershell
+# ① 两个服务在不在
+netstat -ano | findstr ":18610"
+netstat -ano | findstr ":18611"
+
+# ② Bridge 活着吗
+curl http://127.0.0.1:18611/health
+# 期望：ok
+
+# ③ Muse2API 活着吗
+curl http://127.0.0.1:18610/healthz
+```
+
+### 12.2 常见症状对照表
+
+| 症状 | 原因 | 解决办法 |
+|---|---|---|
+| WorkBuddy 找不到工具 | 配置没生效 | 重启 WorkBuddy / 新开会话 |
+| 工具调用报 401 | 令牌不对 | 核对 `config.json` 的 `BRIDGE_TOKEN` 和客户端配置，必须完全一致 |
+| `muse_status` 鉴权失败 | API Key 不对 | 重新核对 `D:\muse2api\.env` 的 Key，填进 `config.json` 后重启 Bridge |
+| 报"路径不在白名单" | 文件放错地方 | 把文件复制到 `D:\MuseBridge\input\` 下 |
+| 报"文件不存在" | 路径写错 | 用 `@` 选文件时给完整路径 |
+| 报"PDF 没有可抽取的文本层" | 扫描版 PDF | 本项目不含 OCR，先用别的工具转成可搜索 PDF |
+| 报"读取 PDF 需要 pypdf" | 缺依赖 | 重新运行 `install.ps1` |
+| PowerShell 中文乱码 / 脚本语法错 | `.ps1` 少了 BOM | 用编辑器另存为 UTF-8 with BOM，或重新解压项目 |
+| 视频任务超时 | 超过 10 分钟 | 把 `config.json` 的 `MAX_POLL_SEC` 调大（如 1800），重启 Bridge |
+
+### 12.3 看实时日志
+
+关掉当前 Bridge 窗口，在 PowerShell 前台运行：
+
+```powershell
+D:\MuseBridge\.venv\Scripts\python.exe D:\MuseBridge\muse_bridge.py
+```
+
+所有日志会直接打印在窗口里，方便定位。
+
+### 12.4 更详细的排查
+
+见 [TROUBLESHOOTING.md](TROUBLESHOOTING.md)。
+
+---
+
+## 13. ZCode 用户看这里（可选）
+
+如果你也用 ZCode 4.0.0，`install.ps1` 同样会帮你注册。配置在：
+
+```
+C:\Users\你的用户名\.zcode\cli\config.json
+```
+
+对应条目：
+
+```json
+"muse-bridge": {
+  "type": "http",
+  "url": "http://127.0.0.1:18611/mcp",
+  "enabled": true,
+  "timeoutMs": 60000,
+  "protocolVersion": "legacy",
+  "headers": { "X-Bridge-Token": "<同上>" }
+}
+```
+
+`protocolVersion: "legacy"` 不要删：MuseBridge 用的是 `2025-11-25` 握手，显式写 legacy 可避免 ZCode 先探测新协议造成误判。
+
+ZCode 里工具名会是 `mcp__muse-bridge__<工具名>`，正常现象。
+
+**两个客户端共用同一个 Bridge 进程**，不复制代码、不开两套。
+
+---
+
+## 14. 给懂行的人：架构与能力边界
+
+### 14.1 架构
+
+```
+一个入口 start-muse.ps1（同时管控两个进程）
+   ├─ Muse2API  :18610   原有账号池 / Chromium / 生成队列（不改动）
+   └─ MuseBridge :18611  单文件 MCP 服务 + 本机文件读写 + 令牌鉴权
+          ↑ MCP Streamable HTTP
+   WorkBuddy / ZCode
+```
+
+代码结构：`muse_bridge.py`（约 640 行）内分配置层、文件层、协议适配层、工具层、传输层。
+
+### 14.2 真实接口（Muse2API 1.6.14 核对）
+
+`GET /healthz`、`GET /v1/models`、`POST /v1/chat/completions`、`POST /v1/images/generations`、`POST /v1/images/edits`、`GET /v1/images/tasks/{id}`、`POST /v1/videos`、`GET /v1/videos/{id}`、`GET /v1/media/{name}`。
+
+### 14.3 能力边界（重要，避免误会）
+
+- 当前 Muse2API **没有** `/v1/chat/attachments`。
+- PDF/DOCX/MD/TXT：本机抽真实文本 → chat 接口；扫描件无文本层会明确报错。
+- 图片：走 `/v1/images/edits` **真实 multipart 上传**，返回的是**生成结果图**，不是"看图回答的文字"。工具返回值会如实说明，不虚构"已看懂附件"。
+- 绝不把 Windows 路径字符串发给远端服务器；先本机读取真实内容再上传。
+
+### 14.4 安全
+
+只监听 `127.0.0.1`；令牌鉴权；路径白名单 + 符号链接真实目标判断 + 防穿越；扩展名与大小限制；不覆盖、不删除；不执行任意 Shell 命令。
+
+### 14.5 当前限制
+
+仅 Windows 11；主要验证于 WorkBuddy（ZCode 配置已按其 4.0.0 源码校验，但未做交互式端到端）；单 Muse2API 实例；无 OCR；不做额度统计。
+
+### 14.6 验收记录
+
+从零安装、双端注册、MCP 握手、401 鉴权、路径穿越拒绝、同名不覆盖、PDF 文本层识别（`ZCODE-PDF-42`）、DOCX 正文回答、图片真实上传且原图 hash 不变、20 秒视频（20.04s / 960×960 / H.264+AAC / 10.6MB，音频转录确认普通话歌词）——均已实际执行通过。
+
+---
+
+## 15. 文档索引
 
 | 文档 | 内容 |
 |---|---|
-| [README.md](README.md) | 本文件：目的、安装、启动、接入、工具概览、示例、限制 |
-| [ARCHITECTURE.md](ARCHITECTURE.md) | 架构设计、数据流、模块划分、关键设计决策与取舍 |
-| [API_REFERENCE.md](API_REFERENCE.md) | 7 个工具的完整参数/返回值/调用链/错误处理 |
-| [TROUBLESHOOTING.md](TROUBLESHOOTING.md) | 常见故障与排查命令 |
-| [config.example.json](config.example.json) | 配置模板（密钥用占位符） |
+| [README.md](README.md) | 本文件：零基础 step by step 使用指南 |
+| [ARCHITECTURE.md](ARCHITECTURE.md) | 架构设计、数据流、关键取舍 |
+| [API_REFERENCE.md](API_REFERENCE.md) | 7 个工具的完整参数与返回值 |
+| [TROUBLESHOOTING.md](TROUBLESHOOTING.md) | 详细故障排查 |
+| [CHANGELOG.md](CHANGELOG.md) | 版本记录 |
+| [config.example.json](config.example.json) | 配置模板 |
 
 ---
 
