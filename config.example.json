@@ -1,11 +1,10 @@
 {
+  "_说明": "复制本文件为 config.json 后填写。路径可用任意盘符；留空的目录会自动使用 Bridge 脚本所在目录下的同名文件夹。",
   "API_BASE_URL": "http://127.0.0.1:18610",
-  "API_KEY": "<从 D://muse2api//.env 读取，勿提交>",
-  "OUTPUT_DIR": "D:/MuseBridge/output",
-  "ALLOWED_INPUT_ROOTS": [
-    "D:/MuseBridge/input",
-    "D:/MuseBridge/temp"
-  ],
+  "MUSE2API_HOME": "",
+  "API_KEY": "<从你的 Muse2API 安装目录\\.env 读取，勿提交>",
+  "OUTPUT_DIR": "",
+  "ALLOWED_INPUT_ROOTS": [],
   "BRIDGE_TOKEN": "<自动生成，勿提交>",
   "BRIDGE_HOST": "127.0.0.1",
   "BRIDGE_PORT": 18611,

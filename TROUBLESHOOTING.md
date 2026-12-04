@@ -2,6 +2,14 @@
 
 按"先确认服务、再确认鉴权、最后确认工具"的顺序排查。
 
+本文中的 `$B` 指你的 Bridge 安装目录（可任意盘符）。先设置一次：
+
+```powershell
+$B = "你的实际 Bridge 路径"
+```
+
+`$M` 指 Muse2API 安装目录（可从 `config.json` 的 `MUSE2API_HOME` 获得）。
+
 ---
 
 ## 快速体检
@@ -64,9 +72,12 @@ ZCode 4.0.0 默认 `auto` 会先探测 modern 协议；MuseBridge 是 legacy era
 
 `config.json` 的 `API_KEY` 与 Muse2API 不一致。查看 Muse2API 的 Key：
 
+`$M` 为你的 Muse2API 安装目录（可从 `config.json` 的 `MUSE2API_HOME` 获得）：
+
 ```powershell
+$M = "<你的 Muse2API 安装目录>"
 # 只显示前 4 位，避免泄露
-(Get-Content D:\muse2api\.env | Where-Object { $_ -like 'MUSE2API_KEY=*' }) -replace '=(.{4}).*','=$1****'
+(Get-Content "$M\.env" | Where-Object { $_ -like 'MUSE2API_KEY=*' }) -replace '=(.{4}).*','=$1****'
 ```
 
 把它完整填入 `config.json`，重启 Bridge。
@@ -77,9 +88,9 @@ ZCode 4.0.0 默认 `auto` 会先探测 modern 协议；MuseBridge 是 legacy era
 ValueError: 路径不在 ALLOWED_INPUT_ROOTS 白名单内
 ```
 
-把文件复制到 `D:\MuseBridge\input\` 下再 `@` 引用。也可以修改 `config.json` 的 `ALLOWED_INPUT_ROOTS` 增加目录（改后重启 Bridge）。
+把文件复制到 `<Bridge 目录>\input\` 下再 `@` 引用。也可以修改 `config.json` 的 `ALLOWED_INPUT_ROOTS` 增加目录（改后重启 Bridge）。
 
-注意：`D:\MuseBridge\..\muse2api\app.py` 这类穿越路径会被 `resolve()` 解析后拒绝，属预期行为。
+注意：`<Bridge 目录>\..\某个其它目录\app.py` 这类穿越路径会被 `resolve()` 解析后拒绝，属预期行为。
 
 ### 6. PDF 报"没有可抽取的文本层"
 
@@ -90,7 +101,7 @@ ValueError: 路径不在 ALLOWED_INPUT_ROOTS 白名单内
 虚拟环境缺 `pypdf`：
 
 ```powershell
-D:\MuseBridge\.venv\Scripts\python.exe -m pip install pypdf
+& "$B\.venv\Scripts\python.exe" -m pip install pypdf
 ```
 
 或重新运行 `install.ps1`。
@@ -101,7 +112,7 @@ D:\MuseBridge\.venv\Scripts\python.exe -m pip install pypdf
 
 ```powershell
 # 用支持 BOM 的编辑器另存，或用 Python 重新写入：
-python -c "from pathlib import Path; p=Path(r'D:\MuseBridge\install.ps1'); t=p.read_text(encoding='utf-8-sig'); p.write_bytes(b'\xef\xbb\xbf'+t.encode('utf-8'))"
+python -c "from pathlib import Path; p=Path(r'$B/install.ps1'); t=p.read_text(encoding='utf-8-sig'); p.write_bytes(b'\xef\xbb\xbf'+t.encode('utf-8'))"
 ```
 
 ### 9. install.ps1 卡在 pip 下载
@@ -109,7 +120,7 @@ python -c "from pathlib import Path; p=Path(r'D:\MuseBridge\install.ps1'); t=p.r
 脚本已改为优先继承系统 site-packages。若仍卡住，说明系统 Python 本身缺依赖，且网络/代理不通。可在网络正常时手动安装：
 
 ```powershell
-D:\MuseBridge\.venv\Scripts\python.exe -m pip install mcp httpx pypdf
+& "$B\.venv\Scripts\python.exe" -m pip install mcp httpx pypdf
 ```
 
 ### 10. 视频任务超时
@@ -118,7 +129,7 @@ D:\MuseBridge\.venv\Scripts\python.exe -m pip install mcp httpx pypdf
 
 ### 11. 输出文件找不到
 
-所有输出都在 `OUTPUT_DIR`（默认 `D:\MuseBridge\output\`）的子目录：
+所有输出都在 `OUTPUT_DIR`（默认 `<Bridge 目录>\output\`）的子目录：
 
 | 子目录 | 内容 |
 |---|---|
@@ -148,10 +159,10 @@ Get-CimInstance Win32_Process -Filter "Name='python.exe'" |
   Select-Object ProcessId, CommandLine
 
 # 前台启动看实时日志（调试）
-D:\MuseBridge\.venv\Scripts\python.exe D:\MuseBridge\muse_bridge.py
+& "$B\.venv\Scripts\python.exe" "$B\muse_bridge.py"
 
 # 检查配置（注意会显示令牌，勿外传）
-Get-Content D:\MuseBridge\config.json
+Get-Content "$B\config.json"
 ```
 
 ---

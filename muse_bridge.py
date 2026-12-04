@@ -70,8 +70,10 @@ def load_config() -> dict[str, Any]:
 CFG = load_config()
 API_BASE = str(CFG.get("API_BASE_URL", "http://127.0.0.1:18610")).rstrip("/") + "/"
 API_KEY = str(CFG["API_KEY"])
+# 路径全部相对脚本自身位置推导：项目放在任意盘符均可，不硬编码任何盘符。
 OUTPUT_DIR = Path(CFG.get("OUTPUT_DIR") or (ROOT / "output")).resolve()
-INPUT_ROOTS = [Path(p).resolve() for p in CFG.get("ALLOWED_INPUT_ROOTS", [])]
+_roots = CFG.get("ALLOWED_INPUT_ROOTS") or [str(ROOT / "input"), str(ROOT / "temp")]
+INPUT_ROOTS = [Path(p).resolve() for p in _roots]
 TIMEOUT = float(CFG.get("REQUEST_TIMEOUT_SEC", 180))
 POLL_INTERVAL = float(CFG.get("POLL_INTERVAL_SEC", 3))
 MAX_POLL = float(CFG.get("MAX_POLL_SEC", 600))
@@ -354,8 +356,10 @@ def muse_status() -> str:
         lines.append(f"鉴权 /v1/models：正常，模型数 {count}")
     except Exception as exc:  # noqa: BLE001
         lines.append(f"鉴权失败：{exc}")
+    lines.append(f"Bridge 目录：{ROOT}")
     lines.append(f"输出目录：{OUTPUT_DIR}")
     lines.append(f"允许输入根目录：{[str(r) for r in INPUT_ROOTS]}")
+    lines.append(f"Muse2API 地址：{API_BASE}")
     lines.append("MCP 地址：http://127.0.0.1:18611/mcp（仅本机 + 令牌鉴权）")
     lines.append("说明：当前 Muse2API 无 /v1/chat/attachments；图片问答采用真实 multipart 上传至生图接口。")
     return "\n".join(lines)

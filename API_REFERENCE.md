@@ -5,8 +5,9 @@
 通用约定：
 
 - **路径参数必须是真实绝对路径**，来自 Agent 的 `@` 引用。传文件名或描述会被拒绝。
-- 所有输出写入 `config.json` 的 `OUTPUT_DIR`，同名自动改名为 `_1`、`_2`……
+- 所有输出写入 `config.json` 的 `OUTPUT_DIR`（缺省为 Bridge 脚本所在目录下的 `output\`），同名自动改名为 `_1`、`_2`……
 - 参数不合法时抛 `ValueError`；Muse2API 报错时抛 `RuntimeError`（含 HTTP 状态与响应片段）。
+- **下文返回值示例中的 `D:\MuseBridge\...` 仅是本人实测时的路径示例**。项目可安装在任意盘符，实际路径取决于你的 `OUTPUT_DIR` / `ALLOWED_INPUT_ROOTS` 配置。
 
 ---
 
